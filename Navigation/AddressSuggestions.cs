@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Text.Json;
 
 namespace Volt;
 
@@ -8,6 +9,7 @@ sealed class SuggestionItem
     public string Title { get; set; } = "";
     public string Target { get; set; } = "";
     public bool IsSearch { get; set; }
+    public string? SearchQuery { get; set; }
     public override string ToString() => Title;
 }
 
@@ -28,13 +30,21 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
         }
     }
 
+    static readonly HttpClient SuggestClient = new() { Timeout = TimeSpan.FromSeconds(2) };
+
     readonly Form owner;
     readonly TextBox text;
     readonly Action<string> navigate;
     readonly SuggestionWindow popup=new();
     readonly ListBox list=new() { Dock=DockStyle.Fill,BorderStyle=BorderStyle.None,DrawMode=DrawMode.OwnerDrawFixed,IntegralHeight=false,TabStop=false,AccessibleName="Sugestões de endereços" };
+    readonly System.Windows.Forms.Timer suggestTimer=new() { Interval=140 };
+    readonly Dictionary<string,string[]> suggestCache=new(StringComparer.OrdinalIgnoreCase);
+
     string[] values=[];
-    bool dark,filtered,setting,deleting,disposed;
+    string originalQuery="";
+    string pendingRemoteQuery="";
+    CancellationTokenSource? remoteCts;
+    bool dark,filtered,setting,deleting,disposed,wasFocusedOnMouseDown,selectAllOnMouseUp;
 
     public AddressSuggestions(Form owner,TextBox text,Action<string> navigate,bool dark)
     {
@@ -42,7 +52,9 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
         popup.Controls.Add(list);list.Font=text.Font;list.ItemHeight=(int)Math.Ceiling(36*text.DeviceDpi/96f);
         list.DrawItem+=DrawItem;list.MouseMove+=Hover;list.MouseClick+=Choose;
         text.TextChanged+=Changed;text.KeyDown+=TextKeyDown;text.LostFocus+=LostFocus;
+        text.MouseDown+=TextMouseDown;text.MouseUp+=TextMouseUp;
         owner.Deactivate+=OwnerChanged;owner.LocationChanged+=OwnerChanged;owner.SizeChanged+=OwnerChanged;
+        suggestTimer.Tick+=SuggestTimerTick;
         ApplyTheme(dark);
     }
 
@@ -55,7 +67,22 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
     public void SetValues(IEnumerable<string> source)
     {
         values=source.Distinct(StringComparer.OrdinalIgnoreCase).Take(500).ToArray();
-        if(popup.Visible)ShowMatches();
+        if(popup.Visible)ShowMatches(false);
+    }
+
+    void TextMouseDown(object? sender, MouseEventArgs e)
+    {
+        wasFocusedOnMouseDown = text.Focused && text.SelectionLength == 0;
+        selectAllOnMouseUp = !text.Focused;
+    }
+
+    void TextMouseUp(object? sender, MouseEventArgs e)
+    {
+        if (selectAllOnMouseUp && text.Focused && text.SelectionLength == 0 && !wasFocusedOnMouseDown)
+        {
+            text.SelectAll();
+        }
+        selectAllOnMouseUp = false;
     }
 
     void TextKeyDown(object? sender, KeyEventArgs e)
@@ -81,7 +108,7 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
                     e.SuppressKeyPress = true;
                 }
                 finally { setting = false; }
-                ShowMatches();
+                ShowMatches(true);
                 return;
             }
         }
@@ -93,7 +120,7 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
                 text.SelectionLength = 0;
                 e.Handled = true;
                 e.SuppressKeyPress = true;
-                ShowMatches();
+                ShowMatches(true);
             }
         }
     }
@@ -103,7 +130,7 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
         if (setting) return;
         if (text.Focused && text.Modified)
         {
-            ShowMatches();
+            ShowMatches(true);
         }
         else
         {
@@ -114,22 +141,24 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
     void LostFocus(object? sender,EventArgs e) => Hide();
     void OwnerChanged(object? sender,EventArgs e) => Hide();
 
-    void ShowMatches()
+    void ShowMatches(bool allowRemoteSuggest)
     {
         if (setting) return;
         int typedLength = text.SelectionLength > 0 ? text.SelectionStart : text.Text.Length;
         string rawTyped = text.Text[..Math.Min(text.Text.Length, typedLength)];
         string query = rawTyped.Trim();
+        originalQuery = query;
 
         if (query.Length == 0)
         {
+            suggestTimer.Stop();
             Hide();
             return;
         }
 
-        // Inline autocompletion: only if not deleting, cursor at end, NO spaces in typed query
-        bool canInlineComplete = !deleting && text.Focused && text.SelectionLength == 0 && !rawTyped.Contains(' ');
-        var matches = SiteCatalog.FindCompletions(query, values, 6);
+        // Inline autocompletion: only if typing forward at the end, no spaces, and >= 2 chars
+        bool canInlineComplete = !deleting && text.Focused && text.SelectionLength == 0 && !rawTyped.Contains(' ') && query.Length >= 2;
+        var matches = SiteCatalog.FindCompletions(query, values, 4);
 
         if (canInlineComplete && matches.Count > 0)
         {
@@ -155,24 +184,127 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
         }
         deleting = false;
 
+        RenderSuggestions(query, matches, suggestCache.TryGetValue(query, out var cachedRemote) ? cachedRemote : null);
+
+        if (allowRemoteSuggest && !query.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !query.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!suggestCache.ContainsKey(query))
+            {
+                pendingRemoteQuery = query;
+                suggestTimer.Stop();
+                suggestTimer.Start();
+            }
+        }
+        else
+        {
+            suggestTimer.Stop();
+        }
+    }
+
+    async void SuggestTimerTick(object? sender, EventArgs e)
+    {
+        suggestTimer.Stop();
+        string q = pendingRemoteQuery;
+        if (disposed || !text.Focused || string.IsNullOrWhiteSpace(q) || q != originalQuery) return;
+        if (suggestCache.ContainsKey(q)) return;
+
+        remoteCts?.Cancel();
+        remoteCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        remoteCts = cts;
+
+        try
+        {
+            string endpoint = $"https://suggestqueries.google.com/complete/search?client=firefox&q={Uri.EscapeDataString(q)}";
+            string json = await SuggestClient.GetStringAsync(endpoint, cts.Token);
+            if (cts.IsCancellationRequested || disposed) return;
+
+            var remoteList = ParseGoogleSuggestJson(json);
+            if (suggestCache.Count > 64) suggestCache.Clear();
+            suggestCache[q] = remoteList;
+
+            if (!disposed && text.Focused && originalQuery == q && popup.Visible)
+            {
+                var localMatches = SiteCatalog.FindCompletions(q, values, 4);
+                RenderSuggestions(q, localMatches, remoteList);
+            }
+        }
+        catch
+        {
+            // Ignore network/timeout/cancellation errors silently
+        }
+    }
+
+    static string[] ParseGoogleSuggestJson(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() < 2)
+                return [];
+            var arr = doc.RootElement[1];
+            if (arr.ValueKind != JsonValueKind.Array) return [];
+            var results = new List<string>(5);
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } s)
+                {
+                    results.Add(s);
+                    if (results.Count >= 5) break;
+                }
+            }
+            return results.ToArray();
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    void RenderSuggestions(string query, List<string> localMatches, string[]? remoteSearches)
+    {
         var items = new List<SuggestionItem>
         {
             new()
             {
-                Title = $"Pesquisar \"{query}\" no Google",
+                Title = $"{query} — Pesquisar no Google",
                 Target = "https://www.google.com/search?q=" + Uri.EscapeDataString(query),
-                IsSearch = true
+                IsSearch = true,
+                SearchQuery = query
             }
         };
 
-        foreach (var m in matches)
+        var seenTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { query };
+
+        foreach (var m in localMatches)
         {
-            items.Add(new SuggestionItem
+            if (seenTitles.Add(m))
             {
-                Title = m,
-                Target = ResourcePolicy.Address(m),
-                IsSearch = false
-            });
+                items.Add(new SuggestionItem
+                {
+                    Title = m,
+                    Target = ResourcePolicy.Address(m),
+                    IsSearch = false
+                });
+            }
+        }
+
+        if (remoteSearches is not null)
+        {
+            foreach (var s in remoteSearches)
+            {
+                if (items.Count >= 8) break;
+                if (seenTitles.Add(s))
+                {
+                    items.Add(new SuggestionItem
+                    {
+                        Title = s,
+                        Target = "https://www.google.com/search?q=" + Uri.EscapeDataString(s),
+                        IsSearch = true,
+                        SearchQuery = s
+                    });
+                }
+            }
         }
 
         list.BeginUpdate();
@@ -188,7 +320,8 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
         int height = list.ItemHeight * items.Count + popup.Padding.Vertical;
         at.X = Math.Clamp(at.X, area.Left, Math.Max(area.Left, area.Right - width));
         if (at.Y + height > area.Bottom) at.Y = anchor.PointToScreen(Point.Empty).Y - height - 4;
-        popup.Bounds = new Rectangle(at.X, Math.Max(area.Top, at.Y), width, height);
+        var targetBounds = new Rectangle(at.X, Math.Max(area.Top, at.Y), width, height);
+        if (popup.Bounds != targetBounds) popup.Bounds = targetBounds;
 
         if (!popup.Visible) popup.Show(owner);
         if (!filtered) { Application.AddMessageFilter(this); filtered = true; }
@@ -246,7 +379,7 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
             setting = true;
             try
             {
-                string display = item.IsSearch ? text.Text.Trim() : item.Title;
+                string display = item.IsSearch ? (item.SearchQuery ?? originalQuery) : item.Title;
                 text.Text = display;
                 text.SelectionStart = display.Length;
                 text.SelectionLength = 0;
@@ -290,7 +423,7 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
                 setting = true;
                 try
                 {
-                    string fill = item.IsSearch ? text.Text.Trim() : item.Title;
+                    string fill = item.IsSearch ? (item.SearchQuery ?? originalQuery) : item.Title;
                     text.Text = fill;
                     text.SelectionStart = fill.Length;
                     text.SelectionLength = 0;
@@ -321,6 +454,7 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
     public void Hide()
     {
         if(disposed)return;
+        suggestTimer.Stop();
         popup.Hide();
         if(filtered){Application.RemoveMessageFilter(this);filtered=false;}
     }
@@ -330,9 +464,14 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
         if(disposed)return;
         Hide();
         disposed=true;
+        remoteCts?.Cancel();
+        remoteCts?.Dispose();
+        suggestTimer.Dispose();
         text.TextChanged-=Changed;
         text.KeyDown-=TextKeyDown;
         text.LostFocus-=LostFocus;
+        text.MouseDown-=TextMouseDown;
+        text.MouseUp-=TextMouseUp;
         owner.Deactivate-=OwnerChanged;
         owner.LocationChanged-=OwnerChanged;
         owner.SizeChanged-=OwnerChanged;

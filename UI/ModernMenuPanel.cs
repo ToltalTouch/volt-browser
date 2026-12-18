@@ -7,13 +7,190 @@ sealed partial class BrowserWindow
     static GraphicsPath CreateRoundedRectPath(RectangleF r, float radius)
     {
         var path = new GraphicsPath();
-        float d = radius * 2;
+        float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
+        if (d <= 0) { path.AddRectangle(r); return path; }
         path.AddArc(r.X, r.Y, d, d, 180, 90);
         path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
         path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
         path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
         path.CloseFigure();
         return path;
+    }
+
+    sealed class ChromeMenuTileBtn : Control
+    {
+        internal string IconGlyph { get; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool Dark { get; set; }
+        bool hovered;
+
+        public ChromeMenuTileBtn(string iconGlyph, string text)
+        {
+            IconGlyph = iconGlyph;
+            Text = text;
+            Cursor = Cursors.Hand;
+            Font = new Font("Segoe UI", 8.5f);
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent?.BackColor ?? BackColor);
+
+            Color bg = hovered
+                ? (Dark ? Color.FromArgb(56, 61, 70) : Color.FromArgb(232, 240, 250))
+                : (Dark ? Color.FromArgb(41, 44, 50) : Color.White);
+            Color border = Dark ? Color.FromArgb(62, 67, 76) : Color.FromArgb(218, 224, 232);
+            Color fg = Dark ? Color.FromArgb(232, 234, 237) : Color.FromArgb(31, 41, 55);
+
+            using var path = CreateRoundedRectPath(new RectangleF(1, 1, Width - 2, Height - 2), 10);
+            using var brush = new SolidBrush(bg);
+            g.FillPath(brush, path);
+            using var pen = new Pen(border, 1);
+            g.DrawPath(pen, path);
+
+            using var iconFont = new Font("Segoe UI Emoji", 12f);
+            TextRenderer.DrawText(g, IconGlyph, iconFont, new Rectangle(0, 6, Width, 24), fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(4, 28, Width - 8, Height - 32), fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    sealed class ChromeMenuRow : Control
+    {
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal string IconGlyph { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal string ShortcutText { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool HasSubmenu { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool IsToggle { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool Checked { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool Dark { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool SubmenuActive { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal Action<ChromeMenuRow>? OnHoverOpenSubmenu { get; set; }
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal Action? OnHoverCloseSubmenu { get; set; }
+        bool hovered;
+
+        public ChromeMenuRow(string iconGlyph, string text, string shortcut = "", bool hasSubmenu = false, bool isToggle = false, bool isChecked = false)
+        {
+            IconGlyph = iconGlyph;
+            Text = text;
+            ShortcutText = shortcut;
+            HasSubmenu = hasSubmenu;
+            IsToggle = isToggle;
+            Checked = isChecked;
+            Height = 34;
+            Cursor = Cursors.Hand;
+            Font = new Font("Segoe UI", 9f);
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            hovered = true;
+            Invalidate();
+            if (HasSubmenu) OnHoverOpenSubmenu?.Invoke(this);
+            else OnHoverCloseSubmenu?.Invoke();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            hovered = false;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent?.BackColor ?? BackColor);
+
+            bool active = hovered || SubmenuActive;
+            if (active)
+            {
+                Color hoverBg = Dark ? Color.FromArgb(58, 63, 72) : Color.FromArgb(232, 240, 250);
+                using var path = CreateRoundedRectPath(new RectangleF(4, 1, Width - 8, Height - 2), 6);
+                using var brush = new SolidBrush(hoverBg);
+                g.FillPath(brush, path);
+            }
+
+            Color fg = Enabled
+                ? (Dark ? Color.FromArgb(232, 234, 237) : Color.FromArgb(31, 41, 55))
+                : (Dark ? Color.FromArgb(110, 118, 130) : Color.FromArgb(156, 163, 175));
+            Color muted = Dark ? Color.FromArgb(154, 160, 166) : Color.FromArgb(107, 114, 128);
+
+            string leftGlyph = IsToggle ? (Checked ? "✓" : "") : IconGlyph;
+            Color glyphColor = IsToggle && Checked
+                ? (Dark ? Color.FromArgb(56, 189, 248) : Color.FromArgb(2, 132, 199))
+                : muted;
+
+            using var iconFont = new Font("Segoe UI Symbol", 9.5f, IsToggle ? FontStyle.Bold : FontStyle.Regular);
+            TextRenderer.DrawText(g, leftGlyph, iconFont, new Rectangle(12, 0, 22, Height), glyphColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+
+            int rightReserve = HasSubmenu ? 28 : (!string.IsNullOrEmpty(ShortcutText) ? 84 : 12);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(40, 0, Math.Max(40, Width - 40 - rightReserve), Height), fg,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+
+            if (HasSubmenu)
+            {
+                TextRenderer.DrawText(g, "›", new Font("Segoe UI", 11f, FontStyle.Bold), new Rectangle(Width - 26, -1, 18, Height), muted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+            else if (!string.IsNullOrEmpty(ShortcutText))
+            {
+                TextRenderer.DrawText(g, ShortcutText, new Font("Segoe UI", 8.25f), new Rectangle(Width - 88, 0, 74, Height), muted,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+        }
+    }
+
+    sealed class ChromeMenuCard : Panel
+    {
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool Dark { get; set; }
+
+        public ChromeMenuCard()
+        {
+            DoubleBuffered = true;
+            Padding = new Padding(0, 5, 0, 5);
+            Margin = new Padding(0, 0, 0, 8);
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent?.BackColor ?? BackColor);
+
+            Color bg = Dark ? Color.FromArgb(41, 44, 50) : Color.White;
+            Color border = Dark ? Color.FromArgb(56, 60, 68) : Color.FromArgb(226, 232, 240);
+
+            using var path = CreateRoundedRectPath(new RectangleF(0, 0, Width - 1, Height - 1), 10);
+            using var brush = new SolidBrush(bg);
+            g.FillPath(brush, path);
+            using var pen = new Pen(border, 1);
+            g.DrawPath(pen, path);
+        }
     }
 
     sealed class ModernPillButton : Button
@@ -28,11 +205,11 @@ sealed partial class BrowserWindow
         {
             Text = text;
             AutoSize = true;
-            Height = 28;
-            Padding = new Padding(8, 2, 8, 2);
-            Margin = new Padding(2, 3, 2, 3);
+            Height = 26;
+            Padding = new Padding(7, 1, 7, 1);
+            Margin = new Padding(2, 2, 2, 2);
             Cursor = Cursors.Hand;
-            Font = new Font("Segoe UI", 9f);
+            Font = new Font("Segoe UI", 8.5f);
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
             DoubleBuffered = true;
@@ -46,11 +223,11 @@ sealed partial class BrowserWindow
 
             Color bg = IsActive
                 ? (Dark ? Color.FromArgb(14, 165, 233) : Color.FromArgb(2, 132, 199))
-                : (Dark ? Color.FromArgb(45, 56, 73) : Color.FromArgb(235, 240, 246));
+                : (Dark ? Color.FromArgb(54, 59, 68) : Color.FromArgb(235, 240, 246));
 
             Color textCol = IsActive
                 ? Color.White
-                : (Dark ? Color.FromArgb(215, 226, 238) : Color.FromArgb(51, 65, 85));
+                : (Dark ? Color.FromArgb(220, 226, 235) : Color.FromArgb(51, 65, 85));
 
             using var path = CreateRoundedRectPath(new RectangleF(0, 0, Width - 1, Height - 1), 5);
             using var brush = new SolidBrush(bg);
@@ -58,132 +235,12 @@ sealed partial class BrowserWindow
 
             if (!IsActive)
             {
-                using var border = new Pen(Dark ? Color.FromArgb(60, 75, 96) : Color.FromArgb(210, 220, 232), 1);
+                using var border = new Pen(Dark ? Color.FromArgb(70, 77, 88) : Color.FromArgb(210, 220, 232), 1);
                 g.DrawPath(border, path);
             }
 
             TextRenderer.DrawText(g, Text, Font, ClientRectangle, textCol,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-        }
-    }
-
-    sealed class ModernActionBtn : Button
-    {
-        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-        public bool Dark { get; set; }
-
-        public ModernActionBtn(string text)
-        {
-            Text = text;
-            Height = 32;
-            Cursor = Cursors.Hand;
-            Font = new Font("Segoe UI", 9f);
-            FlatStyle = FlatStyle.Flat;
-            FlatAppearance.BorderSize = 0;
-            DoubleBuffered = true;
-            Margin = new Padding(0, 3, 0, 3);
-            UseMnemonic = false;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            Color bg = Dark ? Color.FromArgb(45, 56, 73) : Color.FromArgb(235, 240, 246);
-            Color textCol = Dark ? Color.FromArgb(220, 230, 242) : Color.FromArgb(40, 55, 75);
-
-            using var path = CreateRoundedRectPath(new RectangleF(0, 0, Width - 1, Height - 1), 5);
-            using var brush = new SolidBrush(bg);
-            g.FillPath(brush, path);
-
-            using var border = new Pen(Dark ? Color.FromArgb(60, 75, 96) : Color.FromArgb(210, 220, 232), 1);
-            g.DrawPath(border, path);
-
-            TextRenderer.DrawText(g, Text, Font, ClientRectangle, textCol,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-        }
-    }
-
-    sealed class ModernMenuTabBtn : Button
-    {
-        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-        public bool IsSelected { get; set; }
-
-        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-        public bool Dark { get; set; }
-
-        public ModernMenuTabBtn(string text)
-        {
-            Text = text;
-            Height = 32;
-            Cursor = Cursors.Hand;
-            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold);
-            FlatStyle = FlatStyle.Flat;
-            FlatAppearance.BorderSize = 0;
-            DoubleBuffered = true;
-            Margin = new Padding(2, 0, 2, 0);
-            UseMnemonic = false;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            Color bg = IsSelected
-                ? (Dark ? Color.FromArgb(14, 165, 233) : Color.FromArgb(2, 132, 199))
-                : (Dark ? Color.FromArgb(34, 43, 56) : Color.FromArgb(241, 245, 249));
-
-            Color textCol = IsSelected
-                ? Color.White
-                : (Dark ? Color.FromArgb(165, 180, 200) : Color.FromArgb(71, 85, 105));
-
-            using var path = CreateRoundedRectPath(new RectangleF(0, 0, Width - 1, Height - 1), 6);
-            using var brush = new SolidBrush(bg);
-            g.FillPath(brush, path);
-
-            if (!IsSelected)
-            {
-                using var border = new Pen(Dark ? Color.FromArgb(50, 63, 82) : Color.FromArgb(220, 228, 238), 1);
-                g.DrawPath(border, path);
-            }
-
-            TextRenderer.DrawText(g, Text, Font, ClientRectangle, textCol,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-        }
-    }
-
-    sealed class ModernCardPanel : FlowLayoutPanel
-    {
-        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-        public bool Dark { get; set; }
-
-        public ModernCardPanel()
-        {
-            DoubleBuffered = true;
-            FlowDirection = FlowDirection.TopDown;
-            WrapContents = false;
-            AutoSize = true;
-            AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            Padding = new Padding(12, 10, 12, 10);
-            Margin = new Padding(0, 0, 0, 10);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            Color bg = Dark ? Color.FromArgb(36, 45, 59) : Color.White;
-            Color border = Dark ? Color.FromArgb(52, 65, 85) : Color.FromArgb(226, 232, 240);
-
-            using var path = CreateRoundedRectPath(new RectangleF(0, 0, Width - 1, Height - 1), 7);
-            using var brush = new SolidBrush(bg);
-            g.FillPath(brush, path);
-
-            using var pen = new Pen(border, 1);
-            g.DrawPath(pen, path);
         }
     }
 
@@ -209,602 +266,239 @@ sealed partial class BrowserWindow
     }
 
     ModernToolsDropDown? modernToolsPopup;
+    ModernToolsDropDown? modernSubPopup;
     Panel? modernMenuPanel;
+    Panel? modernSubPanel;
+    Label? modernZoomLabel;
+
     readonly List<(ModernPillButton Btn, int Minutes)> modernTimePills = new();
     readonly List<(ModernPillButton Btn, int Count)> modernPriorityPills = new();
     ModernPillButton? modernCustomPriorityPill;
 
-    CheckBox? modernEconomyCheck;
-    CheckBox? modernPinCheck;
-    CheckBox? modernMediaCheck;
-    CheckBox? modernDeepCheck;
-    CheckBox? modernAutoMemCheck;
-    CheckBox? modernBlockersCheck;
-    CheckBox? modernDarkCheck;
-    CheckBox? modernBookmarksCheck;
-    CheckBox? modernRestoreTabsCheck;
+    ChromeMenuRow? rowEconomyToggle;
+    ChromeMenuRow? rowPinToggle;
+    ChromeMenuRow? rowDeepToggle;
+    ChromeMenuRow? rowAutoMemToggle;
+    ChromeMenuRow? rowBlockersToggle;
+    ChromeMenuRow? rowDarkToggle;
+    ChromeMenuRow? rowBookmarksToggle;
+    ChromeMenuRow? rowRestoreTabsToggle;
+    ChromeMenuRow? activeSubmenuRow;
 
-    readonly List<ModernMenuTabBtn> modernTabButtons = new();
-    readonly List<FlowLayoutPanel> modernTabPages = new();
+    readonly System.Windows.Forms.Timer submenuHoverTimer = new() { Interval = 110 };
+    Action? pendingSubmenuAction;
 
     void InitializeModernToolsMenu(Button menuButton)
     {
         modernToolsPopup = new ModernToolsDropDown();
-        int panelWidth = (int)(425 * DeviceDpi / 96f);
-        int panelHeight = (int)(580 * DeviceDpi / 96f);
-        int cardWidth = panelWidth - (int)(38 * DeviceDpi / 96f);
-        int contentWidth = cardWidth - (int)(24 * DeviceDpi / 96f);
+        modernSubPopup = new ModernToolsDropDown { AutoClose = false };
 
-        var rootContainer = new ModernMenuScrollContainer
+        modernToolsPopup.Disposed += (_, _) =>
         {
-            Width = panelWidth,
-            Height = panelHeight,
-            Padding = new Padding(10, 10, 10, 10)
+            submenuHoverTimer.Dispose();
+            modernSubPopup?.Dispose();
         };
-        modernMenuPanel = rootContainer;
 
-        // --- HEADER ---
-        var headerPanel = new Panel
+        modernToolsPopup.Closing += (_, e) =>
+        {
+            if (modernSubPopup != null && modernSubPopup.Visible && modernSubPopup.Bounds.Contains(Cursor.Position))
+            {
+                e.Cancel = true;
+            }
+        };
+
+        modernToolsPopup.Closed += (_, _) => HideSubmenu();
+
+        submenuHoverTimer.Tick += (_, _) =>
+        {
+            submenuHoverTimer.Stop();
+            pendingSubmenuAction?.Invoke();
+            pendingSubmenuAction = null;
+        };
+
+        int menuWidth = (int)(330 * DeviceDpi / 96f);
+        int innerWidth = menuWidth - (int)(24 * DeviceDpi / 96f);
+
+        var root = new ModernMenuScrollContainer
+        {
+            Width = menuWidth,
+            AutoScroll = true,
+            Padding = new Padding(12, 10, 12, 10)
+        };
+        modernMenuPanel = root;
+
+        var flow = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 44,
-            Margin = Padding.Empty
-        };
-        var titleLbl = new Label
-        {
-            Text = "VOLT • Configurações & Ferramentas",
-            Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
-            Dock = DockStyle.Top,
-            Height = 22,
-            UseMnemonic = false
-        };
-        var subTitleLbl = new Label
-        {
-            Text = "Controle de abas, desempenho, aparência e segurança",
-            Font = new Font("Segoe UI", 8.25f),
-            Dock = DockStyle.Top,
-            Height = 18,
-            UseMnemonic = false
-        };
-        headerPanel.Controls.Add(subTitleLbl);
-        headerPanel.Controls.Add(titleLbl);
-
-        // --- TABS BAR ---
-        var tabsPanel = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 36,
-            RowCount = 1,
-            ColumnCount = 4,
-            Margin = new Padding(0, 4, 0, 8),
-            Padding = Padding.Empty
-        };
-        tabsPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-        tabsPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-        tabsPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-        tabsPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
-
-        var tabEco = new ModernMenuTabBtn("⚡ Economia") { Dock = DockStyle.Fill, IsSelected = true };
-        var tabVisual = new ModernMenuTabBtn("🎨 Visual") { Dock = DockStyle.Fill };
-        var tabSec = new ModernMenuTabBtn("🔒 Segurança") { Dock = DockStyle.Fill };
-        var tabSys = new ModernMenuTabBtn("ℹ️ Sistema") { Dock = DockStyle.Fill };
-
-        modernTabButtons.Clear();
-        modernTabButtons.Add(tabEco);
-        modernTabButtons.Add(tabVisual);
-        modernTabButtons.Add(tabSec);
-        modernTabButtons.Add(tabSys);
-
-        tabsPanel.Controls.Add(tabEco, 0, 0);
-        tabsPanel.Controls.Add(tabVisual, 1, 0);
-        tabsPanel.Controls.Add(tabSec, 2, 0);
-        tabsPanel.Controls.Add(tabSys, 3, 0);
-
-        // --- CONTENT CONTAINER ---
-        var pagesContainer = new Panel
-        {
-            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            Width = innerWidth,
             Margin = Padding.Empty,
             Padding = Padding.Empty
         };
 
-        // ================= PAGE 1: ECONOMIA =================
-        var pageEco = CreateTabPage();
-
-        // Card 1: Suspensão de abas
-        var ecoCard1 = CreateMenuCard("SUSPENSÃO AUTOMÁTICA DE ABAS", cardWidth, contentWidth);
-
-        modernEconomyCheck = CreateModernCheckBox("Ativar modo de economia (suspender abas)", economy);
-        modernEconomyCheck.CheckedChanged += (_, _) =>
+        // --- TOP QUICK ACTION TILES ---
+        var tilesTable = new TableLayoutPanel
         {
-            economy = modernEconomyCheck.Checked;
-            if (!economy)
-            {
-                foreach (var tab in items.Values)
-                    if (tab.Ready) tab.View!.CoreWebView2.Resume();
-            }
-            UpdateChrome();
-        };
-        ecoCard1.Controls.Add(modernEconomyCheck);
-
-        var timeLabel = CreateSubtitleLabel("Tempo de inatividade antes de suspender:");
-        ecoCard1.Controls.Add(timeLabel);
-
-        var timeFlow = new FlowLayoutPanel
-        {
-            Width = contentWidth,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 2, 0, 6)
-        };
-        modernTimePills.Clear();
-        foreach (var (mins, label) in new[]
-        {
-            (1, "1 min"),
-            (3, "3 min"),
-            (5, "5 min (Padrão)"),
-            (15, "15 min"),
-            (30, "30 min"),
-            (60, "1 hora"),
-            (0, "Nunca")
-        })
-        {
-            var pill = new ModernPillButton(label) { IsActive = mins == sleepMinutes };
-            int m = mins;
-            pill.Click += (_, _) =>
-            {
-                SetSleepMinutes(m);
-                UpdateModernMenuValues();
-            };
-            timeFlow.Controls.Add(pill);
-            modernTimePills.Add((pill, mins));
-        }
-        ecoCard1.Controls.Add(timeFlow);
-
-        var priorityLabel = CreateSubtitleLabel("Prioridade de abas (manter sempre ativas):");
-        ecoCard1.Controls.Add(priorityLabel);
-
-        var priorityFlow = new FlowLayoutPanel
-        {
-            Width = contentWidth,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 2, 0, 6)
-        };
-        modernPriorityPills.Clear();
-        foreach (var (count, label) in new[]
-        {
-            (0, "0 (Nenhuma)"),
-            (2, "2 abas"),
-            (3, "3 abas (Recomendado)"),
-            (5, "5 abas"),
-            (10, "10 abas")
-        })
-        {
-            var pill = new ModernPillButton(label) { IsActive = count == browsing.PriorityTabs };
-            int c = count;
-            pill.Click += (_, _) =>
-            {
-                SetPriorityTabs(c);
-                UpdateModernMenuValues();
-            };
-            priorityFlow.Controls.Add(pill);
-            modernPriorityPills.Add((pill, count));
-        }
-
-        modernCustomPriorityPill = new ModernPillButton("Personalizar…");
-        modernCustomPriorityPill.Click += (_, _) =>
-        {
-            modernToolsPopup?.Hide();
-            using var dialog = new Form
-            {
-                Text = "Prioridade das abas ativas",
-                ClientSize = new(440, 160),
-                StartPosition = FormStartPosition.CenterParent,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                MinimizeBox = false,
-                BackColor = darkMode ? BrowserTheme.Surface : SystemColors.Control,
-                ForeColor = darkMode ? BrowserTheme.Text : SystemColors.ControlText
-            };
-            var label = new Label
-            {
-                Text = "Manter as primeiras N abas ativas (da esquerda para a direita):\nElas nunca entrarão em modo de economia.",
-                AutoSize = false,
-                Bounds = new(16, 16, 408, 44),
-                ForeColor = dialog.ForeColor,
-                UseMnemonic = false
-            };
-            var countInput = new NumericUpDown
-            {
-                Minimum = 0,
-                Maximum = 100,
-                Value = browsing.PriorityTabs,
-                Bounds = new(16, 68, 90, 30),
-                BackColor = darkMode ? BrowserTheme.Background : Color.White,
-                ForeColor = dialog.ForeColor
-            };
-            var ok = new Button
-            {
-                Text = "Salvar",
-                DialogResult = DialogResult.OK,
-                Bounds = new(320, 110, 100, 32),
-                BackColor = darkMode ? Color.FromArgb(45, 58, 73) : SystemColors.ButtonFace,
-                ForeColor = dialog.ForeColor,
-                UseMnemonic = false
-            };
-            dialog.Controls.AddRange(new Control[] { label, countInput, ok });
-            dialog.AcceptButton = ok;
-            if (dialog.ShowDialog(this) == DialogResult.OK)
-            {
-                SetPriorityTabs((int)countInput.Value);
-            }
-        };
-        priorityFlow.Controls.Add(modernCustomPriorityPill);
-        ecoCard1.Controls.Add(priorityFlow);
-
-        modernPinCheck = CreateModernCheckBox("Manter esta aba atual ativa", Current?.KeepAwake == true);
-        modernPinCheck.CheckedChanged += (_, _) =>
-        {
-            if (Current is { } tab) tab.KeepAwake = modernPinCheck.Checked;
-        };
-        ecoCard1.Controls.Add(modernPinCheck);
-
-        // Card 2: Memória & Recursos
-        var ecoCard2 = CreateMenuCard("MEMÓRIA & RECURSOS DO SISTEMA", cardWidth, contentWidth);
-
-        modernMediaCheck = CreateModernCheckBox("Pausar mídia ao sair da aba", pauseBackgroundMedia);
-        modernMediaCheck.CheckedChanged += async (_, _) =>
-        {
-            pauseBackgroundMedia = modernMediaCheck.Checked;
-            foreach (var tab in items.Values.ToArray())
-                if (tab.Ready && tab.MediaInstalled && tab.View is { } web) await InstallMediaGuard(tab, web);
-        };
-        ecoCard2.Controls.Add(modernMediaCheck);
-
-        modernDeepCheck = CreateModernCheckBox("Economia forte (descartar páginas após prazo)", deepEconomy);
-        modernDeepCheck.CheckedChanged += (_, _) =>
-        {
-            if (modernDeepCheck.Checked && !deepEconomy)
-            {
-                if (MessageBox.Show(this,
-                    "Ativar economia forte? Abas elegíveis serão descartadas depois do prazo configurado, economizando ainda mais memória.",
-                    "Economia forte", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
-                {
-                    modernDeepCheck.Checked = false;
-                    return;
-                }
-            }
-            deepEconomy = modernDeepCheck.Checked;
-            UpdateChrome();
-        };
-        ecoCard2.Controls.Add(modernDeepCheck);
-
-        modernAutoMemCheck = CreateModernCheckBox("Liberar memória acima de 1,2 GB", automaticMemory);
-        modernAutoMemCheck.CheckedChanged += (_, _) =>
-        {
-            automaticMemory = modernAutoMemCheck.Checked;
-            memoryPressure = false;
-        };
-        ecoCard2.Controls.Add(modernAutoMemCheck);
-
-        var actionsPanel = new TableLayoutPanel
-        {
-            Width = contentWidth,
-            Height = 36,
+            Width = innerWidth,
+            Height = 60,
             RowCount = 1,
             ColumnCount = 2,
-            Margin = new Padding(0, 6, 0, 4)
+            Margin = new Padding(0, 0, 0, 8),
+            Padding = Padding.Empty
         };
-        actionsPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        actionsPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        tilesTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        tilesTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
 
-        var btnSuspend = new ModernActionBtn("💤 Suspender inativas") { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 3, 0) };
-        btnSuspend.Click += async (_, _) =>
+        var tileNewTab = new ChromeMenuTileBtn("🗔", "Nova guia") { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 4, 0) };
+        tileNewTab.Click += async (_, _) => { CloseAllMenus(); await AddTab(); };
+
+        var tileNewWin = new ChromeMenuTileBtn("❏", "Nova janela") { Dock = DockStyle.Fill, Margin = new Padding(4, 0, 0, 0) };
+        tileNewWin.Click += (_, _) =>
         {
-            modernToolsPopup?.Hide();
-            await SuspendTabs(true);
+            CloseAllMenus();
+            var win = new BrowserWindow();
+            BrowserAppContext.TrackWindow(win);
+            win.Show();
         };
-        var btnUnload = new ModernActionBtn("🧹 Liberar 2º plano") { Dock = DockStyle.Fill, Margin = new Padding(3, 0, 0, 0) };
-        btnUnload.Click += (_, _) =>
+
+        tilesTable.Controls.Add(tileNewTab, 0, 0);
+        tilesTable.Controls.Add(tileNewWin, 1, 0);
+        flow.Controls.Add(tilesTable);
+
+        // --- SECTION: SEU VOLT ---
+        flow.Controls.Add(CreateSectionHeader("Seu VOLT", innerWidth));
+
+        var mainCard = new ChromeMenuCard { Width = innerWidth };
+        var mainStack = CreateCardStack(innerWidth);
+
+        var rowEconomy = CreateSubmenuRow("⚡", "Economia e desempenho", innerWidth, BuildEconomySubmenu);
+        var rowPasswords = CreateSubmenuRow("🔑", "Senhas e importação", innerWidth, BuildPasswordsSubmenu);
+        var rowHistory = CreateSubmenuRow("🕒", "Histórico", innerWidth, BuildHistorySubmenu);
+        var rowDownloads = CreateActionRow("⬇", "Downloads", "Ctrl+J", innerWidth, () =>
         {
-            modernToolsPopup?.Hide();
-            UnloadBackgroundTabs();
+            CloseAllMenus();
+            if (Current?.Ready == true) Current.View!.CoreWebView2.OpenDefaultDownloadDialog();
+        });
+        var rowAppearance = CreateSubmenuRow("★", "Favoritos e aparência", innerWidth, BuildAppearanceSubmenu);
+        var rowPrivacy = CreateSubmenuRow("🛡", "Privacidade e segurança", innerWidth, BuildPrivacySubmenu);
+
+        mainStack.Controls.AddRange(new Control[] { rowEconomy, rowPasswords, rowHistory, rowDownloads, rowAppearance, rowPrivacy });
+        mainCard.Controls.Add(mainStack);
+        flow.Controls.Add(mainCard);
+
+        // --- SECTION: FERRAMENTAS E AÇÕES ---
+        flow.Controls.Add(CreateSectionHeader("Ferramentas e ações", innerWidth));
+
+        // Zoom card
+        var zoomCard = new ChromeMenuCard { Width = innerWidth, Padding = new Padding(0, 2, 0, 2) };
+        var zoomRow = new TableLayoutPanel
+        {
+            Width = innerWidth - 2,
+            Height = 36,
+            RowCount = 1,
+            ColumnCount = 6,
+            Margin = Padding.Empty,
+            Padding = new Padding(6, 0, 6, 0)
         };
-        actionsPanel.Controls.Add(btnSuspend, 0, 0);
-        actionsPanel.Controls.Add(btnUnload, 1, 0);
-        ecoCard2.Controls.Add(actionsPanel);
+        zoomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        zoomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 32));
+        zoomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48));
+        zoomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 32));
+        zoomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 10));
+        zoomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34));
 
-        var btnDiag = new ModernActionBtn("📊 Diagnóstico de abas e consumo") { Width = contentWidth };
-        btnDiag.Click += (_, _) =>
+        var zoomTitle = new Label
         {
-            modernToolsPopup?.Hide();
-            ShowTabDiagnostics();
+            Text = "🔍  Zoom",
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font("Segoe UI", 9f),
+            Padding = new Padding(6, 0, 0, 0),
+            UseMnemonic = false
         };
-        ecoCard2.Controls.Add(btnDiag);
-
-        pageEco.Controls.Add(ecoCard1);
-        pageEco.Controls.Add(ecoCard2);
-
-        // ================= PAGE 2: VISUAL =================
-        var pageVisual = CreateTabPage();
-        var visCard1 = CreateMenuCard("TEMA & INTERFACE", cardWidth, contentWidth);
-
-        modernDarkCheck = CreateModernCheckBox("Modo escuro (on/off)", darkMode);
-        modernDarkCheck.CheckedChanged += (_, _) =>
+        var btnZoomOut = new ModernPillButton("−") { Dock = DockStyle.Fill, Margin = new Padding(1, 4, 1, 4) };
+        modernZoomLabel = new Label
         {
-            if (darkMode != modernDarkCheck.Checked)
-            {
-                darkMode = modernDarkCheck.Checked;
-                using (var redraw = new ThemeRedraw(this)) BrowserTheme.Apply(this, darkMode);
-                addressSuggestions?.ApplyTheme(darkMode);
-                ApplyModernMenuTheme(darkMode);
-                BeginInvoke(new Action(() =>
-                {
-                    if (closing) return;
-                    var ready = items.Values.FirstOrDefault(t => t.Ready);
-                    if (ready is not null) SetWebTheme(ready.View!);
-                    else if (whatsAppView?.CoreWebView2 is not null) SetWebTheme(whatsAppView);
-                }));
-                try
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(themeFile)!);
-                    File.WriteAllText(themeFile, darkMode ? "dark" : "light");
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-            }
+            Text = "100%",
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+            Cursor = Cursors.Hand,
+            UseMnemonic = false
         };
-        visCard1.Controls.Add(modernDarkCheck);
+        var btnZoomIn = new ModernPillButton("+") { Dock = DockStyle.Fill, Margin = new Padding(1, 4, 1, 4) };
+        var zoomSep = new Label { Text = "|", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter };
+        var btnFullscreen = new ModernPillButton("⛶") { Dock = DockStyle.Fill, Margin = new Padding(1, 4, 1, 4) };
 
-        modernBookmarksCheck = CreateModernCheckBox("Mostrar barra de favoritos (Ctrl+Shift+B)", browsing.ShowBookmarksBar);
-        modernBookmarksCheck.CheckedChanged += (_, _) =>
+        void AdjustZoom(double delta)
         {
-            if (bookmarkBar.Visible != modernBookmarksCheck.Checked)
-                ToggleBookmarksBar(modernBookmarksCheck.Checked);
-        };
-        visCard1.Controls.Add(modernBookmarksCheck);
-
-        var visCard2 = CreateMenuCard("INICIALIZAÇÃO & SESSÃO", cardWidth, contentWidth);
-
-        modernRestoreTabsCheck = CreateModernCheckBox("Restaurar abas abertas ao iniciar", browsing.RestoreTabsOnStartup);
-        modernRestoreTabsCheck.CheckedChanged += (_, _) =>
-        {
-            browsing.RestoreTabsOnStartup = modernRestoreTabsCheck.Checked;
-            SaveBrowsingPreferences();
-            status.Text = browsing.RestoreTabsOnStartup
-                ? "As abas abertas serão salvas e restauradas ao reiniciar."
-                : "O VOLT iniciará com uma nova guia.";
-        };
-        visCard2.Controls.Add(modernRestoreTabsCheck);
-
-        var restoreTip = new Label
-        {
-            Text = "Salva as abas abertas ao fechar e as reabre automaticamente ao reabrir o VOLT.",
-            Font = new Font("Segoe UI", 8.25f),
-            ForeColor = Color.Gray,
-            Width = contentWidth,
-            Height = 32,
-            UseMnemonic = false,
-            Margin = new Padding(20, 0, 0, 4)
-        };
-        visCard2.Controls.Add(restoreTip);
-
-        var visCard3 = CreateMenuCard("ATALHOS & PRODUTIVIDADE", cardWidth, contentWidth);
-        var shortcutsLabel = new Label
-        {
-            Text = "• Ctrl+T: Nova aba\n• Ctrl+Shift+B: Alternar barra de favoritos\n• Alt+P: Ativar Picture-in-Picture no vídeo\n• Arrastar aba: Destacar em uma nova janela",
-            Font = new Font("Segoe UI", 8.5f),
-            Width = contentWidth,
-            Height = 72,
-            UseMnemonic = false,
-            Margin = new Padding(4, 2, 0, 2)
-        };
-        visCard3.Controls.Add(shortcutsLabel);
-
-        pageVisual.Controls.Add(visCard1);
-        pageVisual.Controls.Add(visCard2);
-        pageVisual.Controls.Add(visCard3);
-
-        // ================= PAGE 3: SEGURANÇA =================
-        var pageSec = CreateTabPage();
-        var secCard1 = CreateMenuCard("PRIVACIDADE & RASTREAMENTO", cardWidth, contentWidth);
-
-        modernBlockersCheck = CreateModernCheckBox("Bloquear rastreadores conhecidos", blockTrackers);
-        modernBlockersCheck.CheckedChanged += (_, _) =>
-        {
-            blockTrackers = modernBlockersCheck.Checked;
-            UpdateChrome();
-        };
-        secCard1.Controls.Add(modernBlockersCheck);
-
-        var btnClearHist = new ModernActionBtn("🗑 Limpar histórico de endereços") { Width = contentWidth };
-        btnClearHist.Click += (_, _) =>
-        {
-            browsing.History.Clear();
-            SaveBrowsingPreferences();
-            RefreshAddressSuggestions();
-            status.Text = "Histórico de endereços limpo com sucesso.";
-            modernToolsPopup?.Hide();
-        };
-        secCard1.Controls.Add(btnClearHist);
-
-        var secCard2 = CreateMenuCard("CREDENCIAIS & SENHAS", cardWidth, contentWidth);
-        var btnPass = new ModernActionBtn("🔑 Senhas — importar e gerenciar…") { Width = contentWidth };
-        btnPass.Click += (_, _) =>
-        {
-            modernToolsPopup?.Hide();
-            ShowPasswords();
-        };
-        secCard2.Controls.Add(btnPass);
-
-        var secCard3 = CreateMenuCard("IMPORTAÇÃO DE DADOS", cardWidth, contentWidth);
-        var btnImport = new ModernActionBtn("📥 Importar de outros navegadores…") { Width = contentWidth };
-        btnImport.Click += (_, _) =>
-        {
-            modernToolsPopup?.Hide();
-            ShowBrowserImportDialog();
-        };
-        secCard3.Controls.Add(btnImport);
-
-        var importTip = new Label
-        {
-            Text = "Transfira favoritos do Chrome, Edge, Brave, Opera ou arquivo HTML.",
-            Font = new Font("Segoe UI", 8.25f),
-            ForeColor = Color.Gray,
-            Width = contentWidth,
-            Height = 20,
-            UseMnemonic = false,
-            Margin = new Padding(2, 0, 0, 2)
-        };
-        secCard3.Controls.Add(importTip);
-
-        pageSec.Controls.Add(secCard1);
-        pageSec.Controls.Add(secCard2);
-        pageSec.Controls.Add(secCard3);
-
-        // ================= PAGE 4: SISTEMA =================
-        var pageSys = CreateTabPage();
-        var sysCard1 = CreateMenuCard("ATUALIZAÇÕES DO VOLT", cardWidth, contentWidth);
-
-        var updateStatusLbl = new Label
-        {
-            Text = $"Versão atual: v{UpdateManager.CurrentVersionString}",
-            Font = new Font("Segoe UI", 8.5f),
-            Width = contentWidth,
-            Height = 22,
-            UseMnemonic = false,
-            Margin = new Padding(0, 0, 0, 4)
-        };
-        sysCard1.Controls.Add(updateStatusLbl);
-
-        var btnUpdate = new ModernActionBtn("🔍 Verificar atualizações agora") { Width = contentWidth };
-        UpdateInfo? pendingUpdate = null;
-
-        btnUpdate.Click += async (_, _) =>
-        {
-            if (pendingUpdate != null && pendingUpdate.HasUpdate)
-            {
-                btnUpdate.Enabled = false;
-                btnUpdate.Text = "Baixando atualização... 0%";
-                updateStatusLbl.Text = $"Baixando v{pendingUpdate.LatestVersion}...";
-                try
-                {
-                    var progress = new Progress<int>(percent =>
-                    {
-                        btnUpdate.Text = $"Baixando atualização... {percent}%";
-                    });
-
-                    string downloaded = await UpdateManager.DownloadUpdateAsync(pendingUpdate, progress);
-                    btnUpdate.Text = "Atualização pronta!";
-                    updateStatusLbl.Text = "Pronto para aplicar a nova versão.";
-
-                    if (MessageBox.Show(this,
-                        $"A atualização para a versão v{pendingUpdate.LatestVersion} foi baixada com sucesso!\n\nDeseja reiniciar o VOLT agora para aplicar a atualização?",
-                        "Atualização do VOLT",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Question) == DialogResult.Yes)
-                    {
-                        UpdateManager.ApplyUpdateAndRestart(downloaded);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(this, "Falha ao baixar atualização: " + ex.Message, "Erro de Atualização");
-                    btnUpdate.Text = "Tentar novamente";
-                    btnUpdate.Enabled = true;
-                }
-                return;
-            }
-
-            btnUpdate.Enabled = false;
-            btnUpdate.Text = "Verificando releases no GitHub...";
-            updateStatusLbl.Text = "Consultando repositório...";
-
-            try
-            {
-                var info = await UpdateManager.CheckForUpdatesAsync();
-                if (info.HasUpdate)
-                {
-                    pendingUpdate = info;
-                    updateStatusLbl.Text = $"🎉 Nova versão disponível: v{info.LatestVersion}!";
-                    btnUpdate.Text = $"⬇ Baixar e Atualizar para v{info.LatestVersion}";
-                    btnUpdate.Enabled = true;
-                }
-                else
-                {
-                    pendingUpdate = null;
-                    updateStatusLbl.Text = $"✓ O VOLT está atualizado (v{info.CurrentVersion}).";
-                    btnUpdate.Text = "Verificar novamente";
-                    btnUpdate.Enabled = true;
-                }
-            }
-            catch
-            {
-                updateStatusLbl.Text = "Não foi possível checar atualizações.";
-                btnUpdate.Text = "Tentar novamente";
-                btnUpdate.Enabled = true;
-            }
-        };
-        sysCard1.Controls.Add(btnUpdate);
-
-        var sysCard2 = CreateMenuCard("SOBRE O NAVEGADOR & DESEMPENHO", cardWidth, contentWidth);
-        var infoDesc = new Label
-        {
-            Text = "• Modo de economia inteligente: descarrega memória de abas ociosas sem perder o estado.\n• Zoom persistente: escala personalizada mantida por site.\n• PiP flutuante (Alt+P): assista vídeos enquanto navega em outras guias.\n• Proteção contra suspensão: abas com som ativo ou downloads não são congeladas.",
-            Font = new Font("Segoe UI", 8.25f),
-            Width = contentWidth,
-            Height = 84,
-            UseMnemonic = false,
-            Margin = new Padding(2, 2, 0, 4)
-        };
-        sysCard2.Controls.Add(infoDesc);
-
-        pageSys.Controls.Add(sysCard1);
-        pageSys.Controls.Add(sysCard2);
-
-        // Register Pages
-        modernTabPages.Clear();
-        modernTabPages.Add(pageEco);
-        modernTabPages.Add(pageVisual);
-        modernTabPages.Add(pageSec);
-        modernTabPages.Add(pageSys);
-
-        foreach (var page in modernTabPages)
-        {
-            pagesContainer.Controls.Add(page);
+            if (Current?.Ready != true || Current.View is not { } view) return;
+            double next = delta == 0 ? 1.0 : Math.Clamp(Math.Round(view.ZoomFactor + delta, 2), 0.25, 3.0);
+            view.ZoomFactor = next;
+            SaveSiteZoom(Current.Url, next);
+            UpdateZoomDisplay();
         }
 
-        void SelectTab(int index)
+        btnZoomOut.Click += (_, _) => AdjustZoom(-0.1);
+        btnZoomIn.Click += (_, _) => AdjustZoom(0.1);
+        modernZoomLabel.Click += (_, _) => AdjustZoom(0);
+        btnFullscreen.Click += (_, _) => { CloseAllMenus(); ToggleMaximize(); };
+
+        zoomRow.Controls.Add(zoomTitle, 0, 0);
+        zoomRow.Controls.Add(btnZoomOut, 1, 0);
+        zoomRow.Controls.Add(modernZoomLabel, 2, 0);
+        zoomRow.Controls.Add(btnZoomIn, 3, 0);
+        zoomRow.Controls.Add(zoomSep, 4, 0);
+        zoomRow.Controls.Add(btnFullscreen, 5, 0);
+        zoomCard.Controls.Add(zoomRow);
+        flow.Controls.Add(zoomCard);
+
+        // Actions card
+        var actionsCard = new ChromeMenuCard { Width = innerWidth };
+        var actionsStack = CreateCardStack(innerWidth);
+
+        var rowPrint = CreateActionRow("🖨", "Imprimir", "Ctrl+P", innerWidth, () =>
         {
-            for (int i = 0; i < modernTabButtons.Count; i++)
-            {
-                modernTabButtons[i].IsSelected = i == index;
-                modernTabButtons[i].Invalidate();
-            }
-            for (int i = 0; i < modernTabPages.Count; i++)
-            {
-                modernTabPages[i].Visible = i == index;
-            }
-        }
+            CloseAllMenus();
+            if (Current?.Ready == true) Current.View!.CoreWebView2.ShowPrintUI();
+        });
+        var rowPip = CreateActionRow("🎬", "Picture-in-Picture", "Alt+P", innerWidth, async () =>
+        {
+            CloseAllMenus();
+            await TogglePictureInPicture();
+        });
+        var rowMoreTools = CreateSubmenuRow("🛠", "Mais ferramentas", innerWidth, BuildMoreToolsSubmenu);
 
-        tabEco.Click += (_, _) => SelectTab(0);
-        tabVisual.Click += (_, _) => SelectTab(1);
-        tabSec.Click += (_, _) => SelectTab(2);
-        tabSys.Click += (_, _) => SelectTab(3);
+        actionsStack.Controls.AddRange(new Control[] { rowPrint, rowPip, rowMoreTools });
+        actionsCard.Controls.Add(actionsStack);
+        flow.Controls.Add(actionsCard);
 
-        SelectTab(0);
+        // --- FOOTER CARD ---
+        var footerCard = new ChromeMenuCard { Width = innerWidth, Margin = Padding.Empty };
+        var footerStack = CreateCardStack(innerWidth);
+        var rowHelp = CreateSubmenuRow("ℹ", "Ajuda e atualizações", innerWidth, BuildHelpSubmenu);
+        var rowExit = CreateActionRow("🚪", "Sair", "", innerWidth, () =>
+        {
+            CloseAllMenus();
+            Close();
+        });
+        footerStack.Controls.AddRange(new Control[] { rowHelp, rowExit });
+        footerCard.Controls.Add(footerStack);
+        flow.Controls.Add(footerCard);
 
-        // Put together root container: pagesContainer (fill), tabsPanel (top), headerPanel (top)
-        rootContainer.Controls.Add(pagesContainer);
-        rootContainer.Controls.Add(tabsPanel);
-        rootContainer.Controls.Add(headerPanel);
+        root.Controls.Add(flow);
 
-        var host = new ToolStripControlHost(rootContainer)
+        int maxHeight = Math.Min((int)(620 * DeviceDpi / 96f), Screen.FromControl(this).WorkingArea.Height - 40);
+        root.Height = Math.Min(flow.PreferredSize.Height + root.Padding.Vertical + 4, maxHeight);
+
+        var host = new ToolStripControlHost(root)
         {
             Margin = Padding.Empty,
             Padding = Padding.Empty,
             AutoSize = false,
-            Size = rootContainer.Size
+            Size = root.Size
         };
         modernToolsPopup.Items.Add(host);
 
@@ -812,78 +506,668 @@ sealed partial class BrowserWindow
         ApplyModernMenuTheme(darkMode);
     }
 
-    static FlowLayoutPanel CreateTabPage()
-    {
-        return new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            AutoScroll = true,
-            Padding = new Padding(2, 4, 2, 8),
-            Margin = Padding.Empty
-        };
-    }
-
-    static ModernCardPanel CreateMenuCard(string headerText, int cardWidth, int contentWidth)
-    {
-        var card = new ModernCardPanel
-        {
-            Width = cardWidth
-        };
-
-        var titleLbl = new Label
-        {
-            Text = headerText,
-            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
-            Width = contentWidth,
-            Height = 20,
-            UseMnemonic = false,
-            Margin = new Padding(0, 0, 0, 4)
-        };
-
-        card.Controls.Add(titleLbl);
-        return card;
-    }
-
-    static Label CreateSubtitleLabel(string text)
+    static Label CreateSectionHeader(string text, int width)
     {
         return new Label
         {
             Text = text,
-            Font = new Font("Segoe UI", 8.5f),
-            AutoSize = true,
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            Width = width,
+            Height = 22,
             UseMnemonic = false,
-            Margin = new Padding(0, 4, 0, 2)
+            Margin = new Padding(4, 2, 0, 4)
         };
     }
 
-    static CheckBox CreateModernCheckBox(string text, bool isChecked)
+    static FlowLayoutPanel CreateCardStack(int width)
     {
-        return new CheckBox
+        return new FlowLayoutPanel
         {
-            Text = text,
-            Checked = isChecked,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
             AutoSize = true,
-            Height = 26,
-            Font = new Font("Segoe UI", 9f),
-            Cursor = Cursors.Hand,
-            UseMnemonic = false,
-            Margin = new Padding(0, 2, 0, 4)
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Width = width - 2,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
         };
+    }
+
+    ChromeMenuRow CreateSubmenuRow(string icon, string text, int width, Func<Panel> buildSubmenu)
+    {
+        var row = new ChromeMenuRow(icon, text, hasSubmenu: true) { Width = width - 2 };
+        row.OnHoverOpenSubmenu = r => ScheduleSubmenu(r, buildSubmenu);
+        row.Click += (_, _) =>
+        {
+            submenuHoverTimer.Stop();
+            OpenSubmenuForRow(row, buildSubmenu);
+        };
+        return row;
+    }
+
+    ChromeMenuRow CreateActionRow(string icon, string text, string shortcut, int width, Action onClick)
+    {
+        var row = new ChromeMenuRow(icon, text, shortcut) { Width = width - 2 };
+        row.OnHoverCloseSubmenu = () => ScheduleCloseSubmenu();
+        row.Click += (_, _) => onClick();
+        return row;
+    }
+
+    void ScheduleSubmenu(ChromeMenuRow row, Func<Panel> builder)
+    {
+        submenuHoverTimer.Stop();
+        pendingSubmenuAction = () => OpenSubmenuForRow(row, builder);
+        submenuHoverTimer.Start();
+    }
+
+    void ScheduleCloseSubmenu()
+    {
+        submenuHoverTimer.Stop();
+        pendingSubmenuAction = () =>
+        {
+            if (modernSubPopup != null && modernSubPopup.Visible && !modernSubPopup.Bounds.Contains(Cursor.Position))
+            {
+                HideSubmenu();
+            }
+        };
+        submenuHoverTimer.Start();
+    }
+
+    void OpenSubmenuForRow(ChromeMenuRow row, Func<Panel> builder)
+    {
+        if (modernSubPopup == null || modernToolsPopup == null || !modernToolsPopup.Visible) return;
+
+        if (activeSubmenuRow != null && activeSubmenuRow != row)
+        {
+            activeSubmenuRow.SubmenuActive = false;
+            activeSubmenuRow.Invalidate();
+        }
+        activeSubmenuRow = row;
+        activeSubmenuRow.SubmenuActive = true;
+        activeSubmenuRow.Invalidate();
+
+        var content = builder();
+        modernSubPanel = content;
+        ApplyThemeToControlTree(content, darkMode);
+
+        modernSubPopup.Items.Clear();
+        var host = new ToolStripControlHost(content)
+        {
+            Margin = Padding.Empty,
+            Padding = Padding.Empty,
+            AutoSize = false,
+            Size = content.Size
+        };
+        modernSubPopup.Items.Add(host);
+
+        var rowScreen = row.PointToScreen(Point.Empty);
+        var mainBounds = modernToolsPopup.Bounds;
+        var area = Screen.FromControl(this).WorkingArea;
+
+        // Open to the left of the main menu (like Chrome when menu is on right edge), fallback to right
+        int x = mainBounds.Left - content.Width - 4;
+        if (x < area.Left + 4)
+        {
+            x = Math.Min(area.Right - content.Width - 4, mainBounds.Right + 4);
+        }
+        int y = Math.Clamp(rowScreen.Y - 6, area.Top + 6, Math.Max(area.Top + 6, area.Bottom - content.Height - 6));
+
+        modernSubPopup.Show(x, y);
+    }
+
+    void HideSubmenu()
+    {
+        if (activeSubmenuRow != null)
+        {
+            activeSubmenuRow.SubmenuActive = false;
+            activeSubmenuRow.Invalidate();
+            activeSubmenuRow = null;
+        }
+        modernSubPopup?.Hide();
+    }
+
+    void CloseAllMenus()
+    {
+        submenuHoverTimer.Stop();
+        HideSubmenu();
+        modernToolsPopup?.Hide();
+    }
+
+    Panel CreateSubmenuContainer(int width)
+    {
+        return new Panel
+        {
+            Width = width,
+            Padding = new Padding(8, 8, 8, 8),
+            BackColor = darkMode ? Color.FromArgb(41, 44, 50) : Color.White
+        };
+    }
+
+    static Panel CreateSubmenuDivider(int width, bool dark)
+    {
+        return new Panel
+        {
+            Width = width,
+            Height = 1,
+            BackColor = dark ? Color.FromArgb(58, 63, 72) : Color.FromArgb(226, 232, 240),
+            Margin = new Padding(6, 5, 6, 5)
+        };
+    }
+
+    // ================= SUBMENU 1: ECONOMIA & DESEMPENHO =================
+    Panel BuildEconomySubmenu()
+    {
+        int w = (int)(320 * DeviceDpi / 96f);
+        int inner = w - 16;
+        var panel = CreateSubmenuContainer(w);
+        var stack = CreateCardStack(w - 14);
+
+        rowEconomyToggle = new ChromeMenuRow("", "Ativar modo de economia (suspender)", isToggle: true, isChecked: economy) { Width = inner };
+        rowEconomyToggle.Click += (_, _) =>
+        {
+            economy = !economy;
+            rowEconomyToggle.Checked = economy;
+            rowEconomyToggle.Invalidate();
+            if (!economy)
+            {
+                foreach (var tab in items.Values)
+                    if (tab.Ready) tab.View!.CoreWebView2.Resume();
+            }
+            UpdateChrome();
+        };
+        stack.Controls.Add(rowEconomyToggle);
+
+        var timeLbl = new Label { Text = "Tempo de inatividade:", Font = new Font("Segoe UI", 8.25f), AutoSize = true, Margin = new Padding(10, 4, 0, 2), UseMnemonic = false };
+        stack.Controls.Add(timeLbl);
+
+        var timeFlow = new FlowLayoutPanel { Width = inner - 12, AutoSize = true, WrapContents = true, Margin = new Padding(10, 0, 0, 4) };
+        modernTimePills.Clear();
+        foreach (var (mins, label) in new[] { (1, "1m"), (3, "3m"), (5, "5m"), (15, "15m"), (30, "30m"), (60, "1h"), (0, "Nunca") })
+        {
+            var pill = new ModernPillButton(label) { IsActive = mins == sleepMinutes };
+            int m = mins;
+            pill.Click += (_, _) => { SetSleepMinutes(m); UpdateModernMenuValues(); };
+            timeFlow.Controls.Add(pill);
+            modernTimePills.Add((pill, mins));
+        }
+        stack.Controls.Add(timeFlow);
+
+        var prioLbl = new Label { Text = "Prioridade (manter sempre ativas):", Font = new Font("Segoe UI", 8.25f), AutoSize = true, Margin = new Padding(10, 4, 0, 2), UseMnemonic = false };
+        stack.Controls.Add(prioLbl);
+
+        var prioFlow = new FlowLayoutPanel { Width = inner - 12, AutoSize = true, WrapContents = true, Margin = new Padding(10, 0, 0, 4) };
+        modernPriorityPills.Clear();
+        foreach (var (count, label) in new[] { (0, "0"), (2, "2"), (3, "3"), (5, "5"), (10, "10") })
+        {
+            var pill = new ModernPillButton(label) { IsActive = count == browsing.PriorityTabs };
+            int c = count;
+            pill.Click += (_, _) => { SetPriorityTabs(c); UpdateModernMenuValues(); };
+            prioFlow.Controls.Add(pill);
+            modernPriorityPills.Add((pill, count));
+        }
+        modernCustomPriorityPill = new ModernPillButton("Personalizar…");
+        modernCustomPriorityPill.Click += (_, _) =>
+        {
+            CloseAllMenus();
+            ShowCustomPriorityDialog();
+        };
+        prioFlow.Controls.Add(modernCustomPriorityPill);
+        stack.Controls.Add(prioFlow);
+
+        rowPinToggle = new ChromeMenuRow("", "Manter esta aba atual ativa", isToggle: true, isChecked: Current?.KeepAwake == true) { Width = inner };
+        rowPinToggle.Click += (_, _) =>
+        {
+            if (Current is { } tab)
+            {
+                tab.KeepAwake = !tab.KeepAwake;
+                rowPinToggle.Checked = tab.KeepAwake;
+                rowPinToggle.Invalidate();
+            }
+        };
+        stack.Controls.Add(rowPinToggle);
+
+        rowDeepToggle = new ChromeMenuRow("", "Economia forte (descartar páginas)", isToggle: true, isChecked: deepEconomy) { Width = inner };
+        rowDeepToggle.Click += (_, _) =>
+        {
+            if (!deepEconomy && MessageBox.Show(this,
+                "Ativar economia forte? Abas elegíveis serão descartadas depois do prazo configurado, economizando ainda mais memória.",
+                "Economia forte", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
+                return;
+            deepEconomy = !deepEconomy;
+            rowDeepToggle.Checked = deepEconomy;
+            rowDeepToggle.Invalidate();
+            UpdateChrome();
+        };
+        stack.Controls.Add(rowDeepToggle);
+
+        rowAutoMemToggle = new ChromeMenuRow("", "Liberar memória acima de 1,2 GB", isToggle: true, isChecked: automaticMemory) { Width = inner };
+        rowAutoMemToggle.Click += (_, _) =>
+        {
+            automaticMemory = !automaticMemory;
+            memoryPressure = false;
+            rowAutoMemToggle.Checked = automaticMemory;
+            rowAutoMemToggle.Invalidate();
+        };
+        stack.Controls.Add(rowAutoMemToggle);
+
+        stack.Controls.Add(CreateSubmenuDivider(inner - 12, darkMode));
+
+        var actSuspend = new ChromeMenuRow("💤", "Suspender abas inativas") { Width = inner };
+        actSuspend.Click += async (_, _) => { CloseAllMenus(); await SuspendTabs(true); };
+        var actUnload = new ChromeMenuRow("🧹", "Liberar abas em 2º plano") { Width = inner };
+        actUnload.Click += (_, _) => { CloseAllMenus(); UnloadBackgroundTabs(); };
+        var actDiag = new ChromeMenuRow("📊", "Diagnóstico de abas e consumo") { Width = inner };
+        actDiag.Click += (_, _) => { CloseAllMenus(); ShowTabDiagnostics(); };
+
+        stack.Controls.AddRange(new Control[] { actSuspend, actUnload, actDiag });
+        panel.Controls.Add(stack);
+        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        return panel;
+    }
+
+    // ================= SUBMENU 2: SENHAS & IMPORTAÇÃO =================
+    Panel BuildPasswordsSubmenu()
+    {
+        int w = (int)(280 * DeviceDpi / 96f);
+        int inner = w - 16;
+        var panel = CreateSubmenuContainer(w);
+        var stack = CreateCardStack(w - 14);
+
+        var rPass = new ChromeMenuRow("🔑", "Gerenciador de senhas…") { Width = inner };
+        rPass.Click += (_, _) => { CloseAllMenus(); ShowPasswords(); };
+
+        var rImport = new ChromeMenuRow("📥", "Importar de outros navegadores…") { Width = inner };
+        rImport.Click += (_, _) => { CloseAllMenus(); ShowBrowserImportDialog(); };
+
+        stack.Controls.AddRange(new Control[] { rPass, rImport });
+        panel.Controls.Add(stack);
+        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        return panel;
+    }
+
+    // ================= SUBMENU 3: HISTÓRICO =================
+    Panel BuildHistorySubmenu()
+    {
+        int w = (int)(310 * DeviceDpi / 96f);
+        int inner = w - 16;
+        var panel = CreateSubmenuContainer(w);
+        var stack = CreateCardStack(w - 14);
+
+        var rClear = new ChromeMenuRow("🗑", "Limpar histórico de endereços") { Width = inner };
+        rClear.Click += (_, _) =>
+        {
+            browsing.History.Clear();
+            SaveBrowsingPreferences();
+            RefreshAddressSuggestions();
+            status.Text = "Histórico de endereços limpo com sucesso.";
+            CloseAllMenus();
+        };
+        stack.Controls.Add(rClear);
+
+        var recent = browsing.History.Take(8).ToList();
+        if (recent.Count > 0)
+        {
+            stack.Controls.Add(CreateSubmenuDivider(inner - 12, darkMode));
+            var hdr = new Label { Text = "Visitados recentemente:", Font = new Font("Segoe UI", 8f, FontStyle.Bold), AutoSize = true, Margin = new Padding(10, 2, 0, 2), UseMnemonic = false };
+            stack.Controls.Add(hdr);
+
+            foreach (var url in recent)
+            {
+                string label = url;
+                if (Uri.TryCreate(url, UriKind.Absolute, out var u))
+                {
+                    label = u.Host + (u.PathAndQuery.Length > 1 ? u.PathAndQuery : "");
+                }
+                string targetUrl = url;
+                var rItem = new ChromeMenuRow("🌐", label) { Width = inner };
+                rItem.Click += async (_, _) => { CloseAllMenus(); await AddTab(targetUrl); };
+                stack.Controls.Add(rItem);
+            }
+        }
+
+        panel.Controls.Add(stack);
+        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        return panel;
+    }
+
+    // ================= SUBMENU 4: FAVORITOS & APARÊNCIA =================
+    Panel BuildAppearanceSubmenu()
+    {
+        int w = (int)(295 * DeviceDpi / 96f);
+        int inner = w - 16;
+        var panel = CreateSubmenuContainer(w);
+        var stack = CreateCardStack(w - 14);
+
+        var rAddFav = new ChromeMenuRow("⭐", "Adicionar página aos favoritos") { Width = inner };
+        rAddFav.Click += (_, _) => { CloseAllMenus(); AddBookmark(); };
+        stack.Controls.Add(rAddFav);
+
+        rowBookmarksToggle = new ChromeMenuRow("", "Mostrar barra de favoritos", "Ctrl+Shift+B", isToggle: true, isChecked: browsing.ShowBookmarksBar) { Width = inner };
+        rowBookmarksToggle.Click += (_, _) =>
+        {
+            ToggleBookmarksBar();
+            rowBookmarksToggle.Checked = browsing.ShowBookmarksBar;
+            rowBookmarksToggle.Invalidate();
+        };
+        stack.Controls.Add(rowBookmarksToggle);
+
+        rowDarkToggle = new ChromeMenuRow("", "Modo escuro (on/off)", isToggle: true, isChecked: darkMode) { Width = inner };
+        rowDarkToggle.Click += (_, _) =>
+        {
+            ToggleDarkMode();
+            rowDarkToggle.Checked = darkMode;
+            rowDarkToggle.Invalidate();
+        };
+        stack.Controls.Add(rowDarkToggle);
+
+        rowRestoreTabsToggle = new ChromeMenuRow("", "Restaurar abas ao iniciar", isToggle: true, isChecked: browsing.RestoreTabsOnStartup) { Width = inner };
+        rowRestoreTabsToggle.Click += (_, _) =>
+        {
+            browsing.RestoreTabsOnStartup = !browsing.RestoreTabsOnStartup;
+            SaveBrowsingPreferences();
+            rowRestoreTabsToggle.Checked = browsing.RestoreTabsOnStartup;
+            rowRestoreTabsToggle.Invalidate();
+            status.Text = browsing.RestoreTabsOnStartup
+                ? "As abas abertas serão salvas e restauradas ao reiniciar."
+                : "O VOLT iniciará com uma nova guia.";
+        };
+        stack.Controls.Add(rowRestoreTabsToggle);
+
+        panel.Controls.Add(stack);
+        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        return panel;
+    }
+
+    // ================= SUBMENU 5: PRIVACIDADE & SEGURANÇA =================
+    Panel BuildPrivacySubmenu()
+    {
+        int w = (int)(325 * DeviceDpi / 96f);
+        int inner = w - 16;
+        var panel = CreateSubmenuContainer(w);
+        var stack = CreateCardStack(w - 14);
+
+        var rowAdBlock = new ChromeMenuRow("", "Bloquear anúncios (AdBlock nativo)", isToggle: true, isChecked: browsing.BlockAds) { Width = inner };
+        var rowAntiAdblock = new ChromeMenuRow("", "Ignorar avisos \"Desative o AdBlock\"", isToggle: true, isChecked: browsing.IgnoreAdblockWarnings)
+        {
+            Width = inner,
+            Enabled = browsing.BlockAds
+        };
+
+        rowAdBlock.Click += (_, _) =>
+        {
+            browsing.BlockAds = !browsing.BlockAds;
+            SaveBrowsingPreferences();
+            rowAdBlock.Checked = browsing.BlockAds;
+            rowAdBlock.Invalidate();
+            rowAntiAdblock.Enabled = browsing.BlockAds;
+            rowAntiAdblock.Invalidate();
+            status.Text = browsing.BlockAds
+                ? "Bloqueador de anúncios nativo ativado. Recarregue a página para aplicar."
+                : "Bloqueador de anúncios desativado.";
+        };
+        stack.Controls.Add(rowAdBlock);
+
+        rowAntiAdblock.Click += (_, _) =>
+        {
+            browsing.IgnoreAdblockWarnings = !browsing.IgnoreAdblockWarnings;
+            SaveBrowsingPreferences();
+            rowAntiAdblock.Checked = browsing.IgnoreAdblockWarnings;
+            rowAntiAdblock.Invalidate();
+            status.Text = browsing.IgnoreAdblockWarnings
+                ? "Avisos para desativar o AdBlock serão ignorados automaticamente."
+                : "Detecção de avisos anti-AdBlock desativada.";
+        };
+        stack.Controls.Add(rowAntiAdblock);
+
+        if (GetSiteKey(Current?.Url) is { } currentHost)
+        {
+            bool pausedHere = browsing.AdBlockWhitelist.Contains(currentHost);
+            var rowSitePause = new ChromeMenuRow("", $"Pausar AdBlock em {currentHost}", isToggle: true, isChecked: pausedHere) { Width = inner };
+            rowSitePause.Click += (_, _) =>
+            {
+                if (browsing.AdBlockWhitelist.Contains(currentHost))
+                    browsing.AdBlockWhitelist.Remove(currentHost);
+                else
+                    browsing.AdBlockWhitelist.Add(currentHost);
+                SaveBrowsingPreferences();
+                bool nowPaused = browsing.AdBlockWhitelist.Contains(currentHost);
+                rowSitePause.Checked = nowPaused;
+                rowSitePause.Invalidate();
+                status.Text = nowPaused
+                    ? $"AdBlock pausado em {currentHost}."
+                    : $"AdBlock reativado em {currentHost}.";
+                if (Current?.Ready == true) Current.View!.Reload();
+            };
+            stack.Controls.Add(rowSitePause);
+        }
+
+        rowBlockersToggle = new ChromeMenuRow("", "Bloquear rastreadores conhecidos", isToggle: true, isChecked: blockTrackers) { Width = inner };
+        rowBlockersToggle.Click += (_, _) =>
+        {
+            blockTrackers = !blockTrackers;
+            rowBlockersToggle.Checked = blockTrackers;
+            rowBlockersToggle.Invalidate();
+            UpdateChrome();
+        };
+        stack.Controls.Add(rowBlockersToggle);
+
+        var statsLbl = new Label
+        {
+            Text = $"Anúncios/rastreadores bloqueados na sessão: {blocked}",
+            Font = new Font("Segoe UI", 8f),
+            AutoSize = true,
+            Margin = new Padding(12, 3, 0, 3),
+            UseMnemonic = false
+        };
+        stack.Controls.Add(statsLbl);
+
+        stack.Controls.Add(CreateSubmenuDivider(inner - 12, darkMode));
+
+        var rClear = new ChromeMenuRow("🗑", "Limpar histórico de endereços") { Width = inner };
+        rClear.Click += (_, _) =>
+        {
+            browsing.History.Clear();
+            SaveBrowsingPreferences();
+            RefreshAddressSuggestions();
+            status.Text = "Histórico de endereços limpo com sucesso.";
+            CloseAllMenus();
+        };
+        stack.Controls.Add(rClear);
+
+        panel.Controls.Add(stack);
+        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        return panel;
+    }
+
+    // ================= SUBMENU 6: MAIS FERRAMENTAS =================
+    Panel BuildMoreToolsSubmenu()
+    {
+        int w = (int)(280 * DeviceDpi / 96f);
+        int inner = w - 16;
+        var panel = CreateSubmenuContainer(w);
+        var stack = CreateCardStack(w - 14);
+
+        var rSidebar = new ChromeMenuRow("➕", "Adicionar atalho à barra lateral…") { Width = inner };
+        rSidebar.Click += (_, _) => { CloseAllMenus(); ShowAddSidebarItemDialog(); };
+
+        var rShortcuts = new ChromeMenuRow("⌨", "Atalhos do teclado") { Width = inner };
+        rShortcuts.Click += (_, _) =>
+        {
+            CloseAllMenus();
+            MessageBox.Show(this,
+                "Atalhos do VOLT:\n\n• Ctrl+T: Nova guia\n• Ctrl+L: Focar barra de endereços\n• Ctrl+Enter: Completar com www.*.com\n• Ctrl+Shift+B: Mostrar/ocultar barra de favoritos\n• Alt+P: Picture-in-Picture (vídeo flutuante)\n• Arrastar aba: Destacar em uma nova janela",
+                "Atalhos do teclado", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        };
+
+        stack.Controls.AddRange(new Control[] { rSidebar, rShortcuts });
+        panel.Controls.Add(stack);
+        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        return panel;
+    }
+
+    // ================= SUBMENU 7: AJUDA & ATUALIZAÇÕES =================
+    Panel BuildHelpSubmenu()
+    {
+        int w = (int)(290 * DeviceDpi / 96f);
+        int inner = w - 16;
+        var panel = CreateSubmenuContainer(w);
+        var stack = CreateCardStack(w - 14);
+
+        var verLbl = new Label
+        {
+            Text = $"VOLT Browser v{UpdateManager.CurrentVersionString}",
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
+            AutoSize = true,
+            Margin = new Padding(12, 4, 0, 4),
+            UseMnemonic = false
+        };
+        stack.Controls.Add(verLbl);
+
+        var rUpdate = new ChromeMenuRow("🔍", "Verificar atualizações agora") { Width = inner };
+        rUpdate.Click += async (_, _) =>
+        {
+            CloseAllMenus();
+            await CheckAndPromptUpdateAsync();
+        };
+        stack.Controls.Add(rUpdate);
+
+        var rAbout = new ChromeMenuRow("ℹ", "Sobre o VOLT e desempenho") { Width = inner };
+        rAbout.Click += (_, _) =>
+        {
+            CloseAllMenus();
+            MessageBox.Show(this,
+                $"VOLT {UpdateManager.CurrentVersionString} • Otimização e Desempenho\n\n• Economia inteligente: suspende abas ociosas sem perder o estado.\n• Zoom persistente: escala personalizada salva por site.\n• PiP flutuante (Alt+P): assista vídeos enquanto navega.\n• Importação integrada: traga favoritos e histórico de outros navegadores.",
+                "Sobre o VOLT");
+        };
+        stack.Controls.Add(rAbout);
+
+        panel.Controls.Add(stack);
+        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        return panel;
+    }
+
+    void ToggleDarkMode()
+    {
+        darkMode = !darkMode;
+        using (var redraw = new ThemeRedraw(this)) BrowserTheme.Apply(this, darkMode);
+        addressSuggestions?.ApplyTheme(darkMode);
+        ApplyModernMenuTheme(darkMode);
+        BeginInvoke(new Action(() =>
+        {
+            if (closing) return;
+            var ready = items.Values.FirstOrDefault(t => t.Ready);
+            if (ready is not null) SetWebTheme(ready.View!);
+            else if (whatsAppView?.CoreWebView2 is not null) SetWebTheme(whatsAppView);
+        }));
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(themeFile)!);
+            File.WriteAllText(themeFile, darkMode ? "dark" : "light");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    void ShowCustomPriorityDialog()
+    {
+        using var dialog = new Form
+        {
+            Text = "Prioridade das abas ativas",
+            ClientSize = new(440, 160),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            BackColor = darkMode ? BrowserTheme.Surface : SystemColors.Control,
+            ForeColor = darkMode ? BrowserTheme.Text : SystemColors.ControlText
+        };
+        var label = new Label
+        {
+            Text = "Manter as primeiras N abas ativas (da esquerda para a direita):\nElas nunca entrarão em modo de economia.",
+            AutoSize = false,
+            Bounds = new(16, 16, 408, 44),
+            ForeColor = dialog.ForeColor,
+            UseMnemonic = false
+        };
+        var countInput = new NumericUpDown
+        {
+            Minimum = 0,
+            Maximum = 100,
+            Value = browsing.PriorityTabs,
+            Bounds = new(16, 68, 90, 30),
+            BackColor = darkMode ? BrowserTheme.Background : Color.White,
+            ForeColor = dialog.ForeColor
+        };
+        var ok = new Button
+        {
+            Text = "Salvar",
+            DialogResult = DialogResult.OK,
+            Bounds = new(320, 110, 100, 32),
+            BackColor = darkMode ? Color.FromArgb(45, 58, 73) : SystemColors.ButtonFace,
+            ForeColor = dialog.ForeColor,
+            UseMnemonic = false
+        };
+        dialog.Controls.AddRange(new Control[] { label, countInput, ok });
+        dialog.AcceptButton = ok;
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+        {
+            SetPriorityTabs((int)countInput.Value);
+        }
+    }
+
+    async Task CheckAndPromptUpdateAsync()
+    {
+        status.Text = "Verificando atualizações do VOLT…";
+        try
+        {
+            var info = await UpdateManager.CheckForUpdatesAsync();
+            if (!info.HasUpdate)
+            {
+                status.Text = $"O VOLT já está atualizado (v{info.CurrentVersion}).";
+                MessageBox.Show(this, $"Você já está usando a versão mais recente do VOLT (v{info.CurrentVersion}).", "Atualizações do VOLT", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            if (MessageBox.Show(this,
+                $"Nova versão disponível: v{info.LatestVersion}!\n\nDeseja baixar e instalar a atualização agora?",
+                "Atualização do VOLT", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+            {
+                status.Text = $"Baixando atualização v{info.LatestVersion}…";
+                var progress = new Progress<int>(p => status.Text = $"Baixando atualização v{info.LatestVersion}… {p}%");
+                string downloaded = await UpdateManager.DownloadUpdateAsync(info, progress);
+                if (MessageBox.Show(this,
+                    $"Atualização v{info.LatestVersion} baixada! Reiniciar o VOLT agora para aplicar?",
+                    "Atualização Pronta", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                {
+                    UpdateManager.ApplyUpdateAndRestart(downloaded);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            status.Text = "Não foi possível verificar atualizações.";
+            MessageBox.Show(this, "Erro ao verificar atualizações: " + ex.Message, "Atualizações do VOLT");
+        }
+    }
+
+    void UpdateZoomDisplay()
+    {
+        if (modernZoomLabel == null) return;
+        double z = Current?.Ready == true && Current.View is { } v ? v.ZoomFactor : 1.0;
+        modernZoomLabel.Text = $"{Math.Round(z * 100)}%";
     }
 
     void UpdateModernMenuValues()
     {
-        if (modernPinCheck != null) modernPinCheck.Checked = Current?.KeepAwake == true;
-        if (modernEconomyCheck != null) modernEconomyCheck.Checked = economy;
-        if (modernMediaCheck != null) modernMediaCheck.Checked = pauseBackgroundMedia;
-        if (modernDeepCheck != null) modernDeepCheck.Checked = deepEconomy;
-        if (modernAutoMemCheck != null) modernAutoMemCheck.Checked = automaticMemory;
-        if (modernBlockersCheck != null) modernBlockersCheck.Checked = blockTrackers;
-        if (modernDarkCheck != null) modernDarkCheck.Checked = darkMode;
-        if (modernBookmarksCheck != null) modernBookmarksCheck.Checked = browsing.ShowBookmarksBar;
-        if (modernRestoreTabsCheck != null) modernRestoreTabsCheck.Checked = browsing.RestoreTabsOnStartup;
+        UpdateZoomDisplay();
+
+        if (rowEconomyToggle != null) { rowEconomyToggle.Checked = economy; rowEconomyToggle.Invalidate(); }
+        if (rowPinToggle != null) { rowPinToggle.Checked = Current?.KeepAwake == true; rowPinToggle.Invalidate(); }
+        if (rowDeepToggle != null) { rowDeepToggle.Checked = deepEconomy; rowDeepToggle.Invalidate(); }
+        if (rowAutoMemToggle != null) { rowAutoMemToggle.Checked = automaticMemory; rowAutoMemToggle.Invalidate(); }
+        if (rowBlockersToggle != null) { rowBlockersToggle.Checked = blockTrackers; rowBlockersToggle.Invalidate(); }
+        if (rowDarkToggle != null) { rowDarkToggle.Checked = darkMode; rowDarkToggle.Invalidate(); }
+        if (rowBookmarksToggle != null) { rowBookmarksToggle.Checked = browsing.ShowBookmarksBar; rowBookmarksToggle.Invalidate(); }
+        if (rowRestoreTabsToggle != null) { rowRestoreTabsToggle.Checked = browsing.RestoreTabsOnStartup; rowRestoreTabsToggle.Invalidate(); }
 
         foreach (var (btn, mins) in modernTimePills)
         {
@@ -911,68 +1195,71 @@ sealed partial class BrowserWindow
 
     void ApplyModernMenuTheme(bool isDark)
     {
-        if (modernMenuPanel == null) return;
+        if (modernMenuPanel != null) ApplyThemeToControlTree(modernMenuPanel, isDark);
+        if (modernSubPanel != null) ApplyThemeToControlTree(modernSubPanel, isDark);
+    }
 
-        Color bg = isDark ? Color.FromArgb(24, 30, 40) : Color.FromArgb(246, 248, 251);
-        Color textPrimary = isDark ? Color.FromArgb(240, 244, 250) : Color.FromArgb(30, 41, 59);
-        Color headerColor = isDark ? Color.FromArgb(14, 165, 233) : Color.FromArgb(2, 132, 199);
-        Color textSec = isDark ? Color.FromArgb(150, 165, 185) : Color.FromArgb(100, 116, 139);
+    static void ApplyThemeToControlTree(Control root, bool isDark)
+    {
+        Color bg = isDark ? Color.FromArgb(32, 33, 36) : Color.FromArgb(245, 247, 250);
+        Color cardBg = isDark ? Color.FromArgb(41, 44, 50) : Color.White;
+        Color textPrimary = isDark ? Color.FromArgb(232, 234, 237) : Color.FromArgb(31, 41, 55);
+        Color textSec = isDark ? Color.FromArgb(154, 160, 166) : Color.FromArgb(107, 114, 128);
 
-        modernMenuPanel.BackColor = bg;
-        modernMenuPanel.ForeColor = textPrimary;
-
-        foreach (var tabBtn in modernTabButtons)
+        if (root is ModernMenuScrollContainer)
         {
-            tabBtn.Dark = isDark;
-            tabBtn.Invalidate();
+            root.BackColor = bg;
+            root.ForeColor = textPrimary;
+        }
+        else if (root is Panel && root.Parent is not ChromeMenuCard)
+        {
+            // Submenu root panel
+            root.BackColor = cardBg;
+            root.ForeColor = textPrimary;
         }
 
-        void ApplyToHierarchy(Control parent)
+        void Walk(Control parent)
         {
             foreach (Control c in parent.Controls)
             {
-                if (c is ModernCardPanel card)
+                if (c is ChromeMenuCard card)
                 {
                     card.Dark = isDark;
                     card.Invalidate();
+                }
+                else if (c is ChromeMenuTileBtn tile)
+                {
+                    tile.Dark = isDark;
+                    tile.Invalidate();
+                }
+                else if (c is ChromeMenuRow row)
+                {
+                    row.Dark = isDark;
+                    row.Invalidate();
                 }
                 else if (c is ModernPillButton pill)
                 {
                     pill.Dark = isDark;
                     pill.Invalidate();
                 }
-                else if (c is ModernActionBtn act)
-                {
-                    act.Dark = isDark;
-                    act.Invalidate();
-                }
-                else if (c is CheckBox cb)
-                {
-                    cb.ForeColor = textPrimary;
-                }
                 else if (c is Label lbl)
                 {
-                    if (lbl.Font.Bold)
-                        lbl.ForeColor = headerColor;
-                    else
-                        lbl.ForeColor = textSec;
+                    lbl.ForeColor = lbl.Font.Bold ? textPrimary : textSec;
                 }
 
-                if (c.HasChildren)
-                {
-                    ApplyToHierarchy(c);
-                }
+                if (c.HasChildren) Walk(c);
             }
         }
 
-        ApplyToHierarchy(modernMenuPanel);
-        modernMenuPanel.Invalidate(true);
+        Walk(root);
+        root.Invalidate(true);
     }
 
     void ShowModernToolsMenu(Button menuButton)
     {
         if (modernToolsPopup == null || modernMenuPanel == null) return;
 
+        HideSubmenu();
         UpdateModernMenuValues();
         ApplyModernMenuTheme(darkMode);
 
@@ -980,11 +1267,9 @@ sealed partial class BrowserWindow
         var windowRect = RectangleToScreen(ClientRectangle);
         var menuSize = modernMenuPanel.Size;
 
-        // Position menu inside window: align right edge of menu to right edge of button
         int targetX = buttonScreen.X + menuButton.Width - menuSize.Width;
         int targetY = buttonScreen.Y + menuButton.Height + 2;
 
-        // Strictly clamp entirely within window bounds so no part ever spills outside
         targetX = Math.Clamp(targetX, windowRect.Left + 6, Math.Max(windowRect.Left + 6, windowRect.Right - menuSize.Width - 6));
         if (targetY + menuSize.Height > windowRect.Bottom - 6)
         {

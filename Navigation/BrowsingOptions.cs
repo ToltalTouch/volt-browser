@@ -22,6 +22,9 @@ sealed partial class BrowserWindow
         public bool RestoreTabsOnStartup { get; set; } = true;
         public List<string> SavedSessionTabs { get; set; } = new();
         public List<SidebarItemModel> SidebarItems { get; set; } = new();
+        public bool BlockAds { get; set; } = true;
+        public bool IgnoreAdblockWarnings { get; set; } = true;
+        public HashSet<string> AdBlockWhitelist { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
     BrowsingPreferences browsing = new();
     AddressSuggestions? addressSuggestions;
@@ -38,10 +41,16 @@ sealed partial class BrowserWindow
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or JsonException) { }
         if(!new[]{0,1,3,5,10,15,30,60}.Contains(browsing.SleepMinutes))browsing.SleepMinutes=5;
         browsing.PriorityTabs=Math.Clamp(browsing.PriorityTabs,0,100);
-        browsing.History=(browsing.History ?? new()).Where(SafeSuggestion).Distinct(StringComparer.OrdinalIgnoreCase).Take(200).ToList();
+        browsing.History=(browsing.History ?? new()).Where(SafeSuggestion).Distinct(StringComparer.OrdinalIgnoreCase).Take(1000).ToList();
         browsing.SiteZoomLevels ??= new(StringComparer.OrdinalIgnoreCase);
         browsing.SavedSessionTabs ??= new();
         browsing.SidebarItems ??= new();
+        browsing.AdBlockWhitelist ??= new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    bool IsAdBlockPausedFor(string? url)
+    {
+        return GetSiteKey(url) is { } host && browsing.AdBlockWhitelist.Contains(host);
     }
 
     static string? GetSiteKey(string? url)
@@ -102,7 +111,7 @@ sealed partial class BrowserWindow
         if(!SafeSuggestion(url))return;
         browsing.History.RemoveAll(u=>u.Equals(url,StringComparison.OrdinalIgnoreCase));
         browsing.History.Insert(0,url);
-        if(browsing.History.Count>200)browsing.History.RemoveRange(200,browsing.History.Count-200);
+        if(browsing.History.Count>1000)browsing.History.RemoveRange(1000,browsing.History.Count-1000);
         SaveBrowsingPreferences();RefreshAddressSuggestions();
     }
 

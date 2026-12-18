@@ -9,7 +9,7 @@ sealed partial class BrowserWindow
         using var dialog = new Form
         {
             Text = "Importar de outros navegadores",
-            ClientSize = new Size((int)(460 * DeviceDpi / 96f), (int)(320 * DeviceDpi / 96f)),
+            ClientSize = new Size((int)(490 * DeviceDpi / 96f), (int)(415 * DeviceDpi / 96f)),
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
@@ -34,7 +34,7 @@ sealed partial class BrowserWindow
 
         var headerTitle = new Label
         {
-            Text = "Importar favoritos e dados de navegação",
+            Text = "Importar favoritos, histórico e dados",
             Font = new Font("Segoe UI", 11f, FontStyle.Bold),
             ForeColor = darkMode ? Color.FromArgb(14, 165, 233) : Color.FromArgb(2, 132, 199),
             AutoSize = true,
@@ -43,7 +43,7 @@ sealed partial class BrowserWindow
         };
         var headerSubtitle = new Label
         {
-            Text = "Selecione o navegador de origem para importar seus favoritos diretamente para o VOLT.",
+            Text = "Importe de navegadores instalados no PC ou conecte sua Conta Google via Google Takeout.",
             ForeColor = darkMode ? Color.FromArgb(160, 175, 195) : Color.FromArgb(100, 116, 139),
             AutoSize = true,
             UseMnemonic = false,
@@ -52,7 +52,7 @@ sealed partial class BrowserWindow
 
         var comboLabel = new Label
         {
-            Text = "Navegador de origem:",
+            Text = "Origem dos dados:",
             Font = new Font("Segoe UI", 9f, FontStyle.Bold),
             AutoSize = true,
             UseMnemonic = false,
@@ -74,13 +74,22 @@ sealed partial class BrowserWindow
 
         foreach (var b in detected)
         {
-            browserCombo.Items.Add(new BrowserComboItem(b.Name, b.BookmarkPath, b.IsAvailable, false, false));
+            browserCombo.Items.Add(new BrowserComboItem(
+                b.Name, b.BookmarkPath, b.HistoryPath, b.HasBookmarks, b.HasHistory,
+                ImportSourceKind.BrowserProfile));
             if (b.IsAvailable && defaultSelectIndex == 0) defaultSelectIndex = idx;
             idx++;
         }
 
-        browserCombo.Items.Add(new BrowserComboItem("Arquivo HTML de Favoritos (Exportado de qualquer navegador)…", "", true, true, false));
-        browserCombo.Items.Add(new BrowserComboItem("Arquivo CSV de Senhas…", "", true, false, true));
+        browserCombo.Items.Add(new BrowserComboItem(
+            "Arquivo HTML de Favoritos (Chrome, Firefox, Edge, Takeout)…", "", "", true, false,
+            ImportSourceKind.HtmlBookmarks));
+        browserCombo.Items.Add(new BrowserComboItem(
+            "Arquivo JSON de Histórico (Google Takeout - History.json)…", "", "", false, true,
+            ImportSourceKind.GoogleTakeoutHistory));
+        browserCombo.Items.Add(new BrowserComboItem(
+            "Arquivo CSV de Senhas…", "", "", false, false,
+            ImportSourceKind.CsvPasswords));
 
         browserCombo.SelectedIndex = defaultSelectIndex;
 
@@ -94,15 +103,104 @@ sealed partial class BrowserWindow
             Margin = new Padding(0, 10, 0, 2)
         };
 
+        var checkHistory = new CheckBox
+        {
+            Text = "Importar Histórico de navegação para sugestões da barra de endereços",
+            Checked = true,
+            AutoSize = true,
+            Cursor = Cursors.Hand,
+            UseMnemonic = false,
+            Margin = new Padding(0, 4, 0, 2)
+        };
+
         var infoLabel = new Label
         {
-            Text = "Os favoritos importados serão integrados à sua barra de favoritos e autocompletar.",
+            Text = "Os dados importados são salvos localmente no seu VOLT e integrados ao autocompletar.",
             Font = new Font("Segoe UI", 8.25f),
             ForeColor = darkMode ? Color.FromArgb(140, 155, 175) : Color.FromArgb(100, 116, 139),
             AutoSize = true,
             UseMnemonic = false,
-            Margin = new Padding(20, 0, 0, 8)
+            Margin = new Padding(20, 2, 0, 10)
         };
+
+        void SyncOptionCheckboxes()
+        {
+            if (browserCombo.SelectedItem is not BrowserComboItem sel) return;
+            if (sel.Kind == ImportSourceKind.BrowserProfile)
+            {
+                checkBookmarks.Enabled = sel.HasBookmarks;
+                checkBookmarks.Checked = sel.HasBookmarks;
+                checkHistory.Enabled = sel.HasHistory;
+                checkHistory.Checked = sel.HasHistory;
+            }
+            else if (sel.Kind == ImportSourceKind.HtmlBookmarks)
+            {
+                checkBookmarks.Enabled = true;
+                checkBookmarks.Checked = true;
+                checkHistory.Enabled = false;
+                checkHistory.Checked = false;
+            }
+            else if (sel.Kind == ImportSourceKind.GoogleTakeoutHistory)
+            {
+                checkBookmarks.Enabled = false;
+                checkBookmarks.Checked = false;
+                checkHistory.Enabled = true;
+                checkHistory.Checked = true;
+            }
+            else
+            {
+                checkBookmarks.Enabled = false;
+                checkBookmarks.Checked = false;
+                checkHistory.Enabled = false;
+                checkHistory.Checked = false;
+            }
+        }
+
+        browserCombo.SelectedIndexChanged += (_, _) => SyncOptionCheckboxes();
+        SyncOptionCheckboxes();
+
+        // --- GOOGLE ACCOUNT / TAKEOUT PANEL ---
+        var googleBox = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 76,
+            Padding = new Padding(10, 8, 10, 8),
+            BackColor = darkMode ? Color.FromArgb(30, 39, 52) : Color.FromArgb(238, 244, 250),
+            Margin = new Padding(0, 4, 0, 8)
+        };
+
+        var googleTitle = new Label
+        {
+            Text = "Importar da Conta Google (Google Chrome na nuvem):",
+            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+            ForeColor = dialog.ForeColor,
+            Dock = DockStyle.Top,
+            Height = 20,
+            UseMnemonic = false
+        };
+
+        var btnGoogleLogin = new Button
+        {
+            Text = "🔐 Entrar com Conta Google (Google Takeout)…",
+            Dock = DockStyle.Bottom,
+            Height = 32,
+            Cursor = Cursors.Hand,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = darkMode ? Color.FromArgb(45, 58, 73) : Color.White,
+            ForeColor = dialog.ForeColor,
+            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+            UseMnemonic = false
+        };
+        btnGoogleLogin.FlatAppearance.BorderColor = darkMode ? Color.FromArgb(65, 82, 104) : Color.FromArgb(203, 213, 225);
+        btnGoogleLogin.Click += async (_, _) =>
+        {
+            dialog.Close();
+            await AddTab("https://takeout.google.com/settings/takeout/custom/chrome");
+            status.Text = "Faça login na sua Conta Google para exportar seus dados do Chrome (Favoritos HTML e Histórico JSON).";
+        };
+
+        googleBox.Controls.Add(btnGoogleLogin);
+        googleBox.Controls.Add(googleTitle);
 
         var buttonsPanel = new FlowLayoutPanel
         {
@@ -143,17 +241,18 @@ sealed partial class BrowserWindow
         {
             if (browserCombo.SelectedItem is not BrowserComboItem item) return;
 
-            if (item.IsPasswords)
+            if (item.Kind == ImportSourceKind.CsvPasswords)
             {
                 dialog.Close();
                 ShowPasswords();
                 return;
             }
 
-            List<BrowserImport.ImportedBookmark> toImport = new();
+            List<BrowserImport.ImportedBookmark> bookmarksToImport = new();
+            List<string> historyToImport = new();
             string sourceName = item.Name;
 
-            if (item.IsHtmlFile)
+            if (item.Kind == ImportSourceKind.HtmlBookmarks)
             {
                 using var fileDlg = new OpenFileDialog
                 {
@@ -166,7 +265,7 @@ sealed partial class BrowserWindow
                 try
                 {
                     string html = File.ReadAllText(fileDlg.FileName);
-                    toImport = BrowserImport.ParseHtmlBookmarks(html);
+                    bookmarksToImport = BrowserImport.ParseHtmlBookmarks(html);
                     sourceName = Path.GetFileName(fileDlg.FileName);
                 }
                 catch (Exception ex)
@@ -175,47 +274,103 @@ sealed partial class BrowserWindow
                     return;
                 }
             }
+            else if (item.Kind == ImportSourceKind.GoogleTakeoutHistory)
+            {
+                using var fileDlg = new OpenFileDialog
+                {
+                    Title = "Selecionar arquivo JSON de histórico (Google Takeout)",
+                    Filter = "Arquivos JSON de histórico (*.json)|*.json|Todos os arquivos (*.*)|*.*",
+                    CheckFileExists = true
+                };
+                if (fileDlg.ShowDialog(dialog) != DialogResult.OK) return;
+
+                try
+                {
+                    string json = File.ReadAllText(fileDlg.FileName);
+                    historyToImport = BrowserImport.ParseGoogleTakeoutHistoryJson(json);
+                    sourceName = Path.GetFileName(fileDlg.FileName);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(dialog, "Erro ao ler o arquivo JSON: " + ex.Message, "Importação de Histórico", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+            }
             else
             {
-                if (!File.Exists(item.Path))
+                if (!item.HasBookmarks && !item.HasHistory)
                 {
-                    MessageBox.Show(dialog, $"O arquivo de favoritos do {item.Name} não foi encontrado no seu perfil de usuário.", "Navegador não encontrado", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(dialog, $"Nenhum perfil do {item.Name} foi encontrado no seu usuário do Windows.", "Navegador não encontrado", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
 
-                toImport = BrowserImport.ReadChromiumBookmarks(item.Path);
+                if (!checkBookmarks.Checked && !checkHistory.Checked)
+                {
+                    MessageBox.Show(dialog, "Selecione pelo menos uma opção (Favoritos ou Histórico) para importar.", "Importação", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                if (checkBookmarks.Checked && item.HasBookmarks)
+                    bookmarksToImport = BrowserImport.ReadChromiumBookmarks(item.BookmarkPath);
+
+                if (checkHistory.Checked && item.HasHistory)
+                    historyToImport = BrowserImport.ReadChromiumHistory(item.HistoryPath);
             }
 
-            if (toImport.Count == 0)
+            if (bookmarksToImport.Count == 0 && historyToImport.Count == 0)
             {
-                MessageBox.Show(dialog, $"Nenhum favorito encontrado para importar de {sourceName}.", "Importação", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(dialog, $"Nenhum favorito ou histórico encontrado para importar de {sourceName}.", "Importação", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
-            int addedCount = 0;
-            var existingUrls = new HashSet<string>(bookmarks.Select(b => b.Url), StringComparer.OrdinalIgnoreCase);
-
-            foreach (var b in toImport)
+            int addedBookmarks = 0;
+            if (bookmarksToImport.Count > 0)
             {
-                if (existingUrls.Add(b.Url))
+                var existingBookmarkUrls = new HashSet<string>(bookmarks.Select(b => b.Url), StringComparer.OrdinalIgnoreCase);
+                foreach (var b in bookmarksToImport)
                 {
-                    bookmarks.Add(new SavedLink(b.Title, b.Url));
-                    addedCount++;
+                    if (existingBookmarkUrls.Add(b.Url))
+                    {
+                        bookmarks.Add(new SavedLink(b.Title, b.Url));
+                        addedBookmarks++;
+                    }
                 }
             }
 
-            if (addedCount > 0)
+            int addedHistory = 0;
+            if (historyToImport.Count > 0)
+            {
+                var existingHistoryUrls = new HashSet<string>(browsing.History, StringComparer.OrdinalIgnoreCase);
+                foreach (var url in historyToImport)
+                {
+                    if (SafeSuggestion(url) && existingHistoryUrls.Add(url))
+                    {
+                        browsing.History.Add(url);
+                        addedHistory++;
+                        if (browsing.History.Count >= 1000) break;
+                    }
+                }
+            }
+
+            if (addedBookmarks > 0)
             {
                 SaveBookmarks();
                 RenderBookmarks();
+            }
+            if (addedHistory > 0)
+            {
+                SaveBrowsingPreferences();
+            }
+            if (addedBookmarks > 0 || addedHistory > 0)
+            {
                 RefreshAddressSuggestions();
-                status.Text = $"{addedCount} favoritos importados com sucesso de {sourceName}.";
+                status.Text = $"Importado de {sourceName}: {addedBookmarks} favoritos e {addedHistory} itens de histórico.";
             }
 
             MessageBox.Show(dialog,
-                addedCount > 0
-                    ? $"Importação concluída com sucesso!\n\n• {addedCount} novos favoritos importados de {sourceName}.\n• Total de favoritos no VOLT: {bookmarks.Count}."
-                    : $"Todos os {toImport.Count} favoritos encontrados em {sourceName} já estavam salvos no seu VOLT.",
+                (addedBookmarks > 0 || addedHistory > 0)
+                    ? $"Importação concluída com sucesso!\n\n• Favoritos adicionados: {addedBookmarks}\n• Histórico adicionado: {addedHistory}\n• Total de favoritos no VOLT: {bookmarks.Count}"
+                    : $"Todos os itens encontrados em {sourceName} já estavam salvos no seu VOLT.",
                 "Importação Concluída",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
@@ -230,20 +385,21 @@ sealed partial class BrowserWindow
         topBox.Controls.Add(headerSubtitle);
         topBox.Controls.Add(headerTitle);
 
-        var midBox = new Panel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 4, 0, 8) };
+        var midBox = new Panel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 4, 0, 6) };
         browserCombo.Dock = DockStyle.Top;
         comboLabel.Dock = DockStyle.Top;
         midBox.Controls.Add(browserCombo);
         midBox.Controls.Add(comboLabel);
 
-        var optionsBox = new Panel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 4, 0, 8) };
+        var optionsBox = new Panel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 4, 0, 6) };
         optionsBox.Controls.Add(infoLabel);
+        optionsBox.Controls.Add(checkHistory);
         optionsBox.Controls.Add(checkBookmarks);
 
         layout.Controls.Add(topBox, 0, 0);
         layout.Controls.Add(midBox, 0, 1);
         layout.Controls.Add(optionsBox, 0, 2);
-        layout.Controls.Add(new Panel { Dock = DockStyle.Fill }, 0, 3);
+        layout.Controls.Add(googleBox, 0, 3);
         layout.Controls.Add(buttonsPanel, 0, 4);
 
         dialog.Controls.Add(layout);
@@ -253,12 +409,26 @@ sealed partial class BrowserWindow
         dialog.ShowDialog(this);
     }
 
-    record BrowserComboItem(string Name, string Path, bool IsAvailable, bool IsHtmlFile, bool IsPasswords)
+    enum ImportSourceKind
+    {
+        BrowserProfile,
+        HtmlBookmarks,
+        GoogleTakeoutHistory,
+        CsvPasswords
+    }
+
+    record BrowserComboItem(
+        string Name,
+        string BookmarkPath,
+        string HistoryPath,
+        bool HasBookmarks,
+        bool HasHistory,
+        ImportSourceKind Kind)
     {
         public override string ToString()
         {
-            if (IsHtmlFile || IsPasswords) return Name;
-            return IsAvailable ? $"✓ {Name} (Instalado)" : $"✗ {Name} (Não detectado)";
+            if (Kind != ImportSourceKind.BrowserProfile) return Name;
+            return (HasBookmarks || HasHistory) ? $"✓ {Name} (Instalado)" : $"✗ {Name} (Não detectado)";
         }
     }
 }

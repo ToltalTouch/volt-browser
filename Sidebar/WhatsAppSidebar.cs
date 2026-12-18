@@ -152,12 +152,14 @@ sealed partial class BrowserWindow
             {
                 var targetItem=item;
                 string label=targetItem.Title.Length>2?targetItem.Title[..2].ToUpperInvariant():targetItem.Title.ToUpperInvariant();
+                var cachedIcon=LoadSidebarIcon(targetItem.Id);
                 var btn=new ChromeButton
                 {
-                    Text=label,Width=40,Height=40,Margin=new(0,2,0,4),
+                    Text=label,CustomIcon=cachedIcon,Width=40,Height=40,Margin=new(0,2,0,4),
                     BackColor=Color.FromArgb(239,244,248),ForeColor=darkMode?BrowserTheme.Text:Color.FromArgb(37,51,67),
                     Font=new("Segoe UI",9f,FontStyle.Bold),Tag="chrome",AccessibleName=targetItem.Title
                 };
+                btn.Name=$"sidebar-item-{targetItem.Id}";
                 btn.Click+=async(_,_)=>await ToggleSidebarItem(targetItem.Id,targetItem.Title,targetItem.Url);
                 chromeTips.SetToolTip(btn,$"{targetItem.Title}\n{targetItem.Url}");
 
@@ -167,12 +169,19 @@ sealed partial class BrowserWindow
                 {
                     browsing.SidebarItems.Remove(targetItem);
                     SaveBrowsingPreferences();
+                    try{var iconPath=SidebarIconPath(targetItem.Id);if(File.Exists(iconPath))File.Delete(iconPath);}catch{}
                     RefreshSidebarItems();
                     status.Text=$"Atalho '{targetItem.Title}' removido da barra lateral.";
                 });
                 btn.ContextMenuStrip=context;
-                btn.Disposed+=(_,_)=>context.Dispose();
+                btn.Disposed+=(_,_)=>
+                {
+                    context.Dispose();
+                    btn.CustomIcon?.Dispose();
+                    btn.CustomIcon=null;
+                };
                 sidebarItemsFlow.Controls.Add(btn);
+                if(cachedIcon is null) _=FetchAndApplySidebarIconAsync(targetItem,btn);
             }
 
             // Add (+) button
@@ -334,6 +343,8 @@ sealed partial class BrowserWindow
             var core=view.CoreWebView2;
             core.Settings.AreDevToolsEnabled=false;
             core.NewWindowRequested+=(_,e)=>{e.Handled=true;if(e.IsUserInitiated && ResourcePolicy.IsHttp(e.Uri))_=AddTab(e.Uri);};
+            core.FaviconChanged+=(_,_)=>{if(currentSidebarItemId is {} sid && sid!="whatsapp")_=UpdateCustomSidebarFaviconAsync(sid,view);};
+            core.NavigationCompleted+=(_,e)=>{if(e.IsSuccess && currentSidebarItemId is {} sid && sid!="whatsapp")_=UpdateCustomSidebarFaviconAsync(sid,view);};
         }
 
         customSidebarView.Visible=true;
@@ -472,5 +483,103 @@ sealed partial class BrowserWindow
         if(cView is not null){whatsAppBody.Controls.Remove(cView);cView.Dispose();}
         sidebarAnimTimer.Stop();sidebarAnimTimer.Dispose();
         whatsAppStatus.Visible=true;
+    }
+
+    static string SidebarIconPath(string id)
+        => Path.Combine(AppPaths.RootDataDirectory,"sidebar-icons",$"{id}.png");
+
+    static Bitmap? LoadSidebarIcon(string id)
+    {
+        try
+        {
+            string path=SidebarIconPath(id);
+            if(!File.Exists(path)) return null;
+            byte[] data=File.ReadAllBytes(path);
+            if(data.Length==0) return null;
+            using var ms=new MemoryStream(data);
+            using var img=Image.FromStream(ms);
+            return ResizeIconBitmap(img);
+        }
+        catch{ return null; }
+    }
+
+    static Bitmap ResizeIconBitmap(Image source)
+    {
+        var bmp=new Bitmap(32,32);
+        using var g=Graphics.FromImage(bmp);
+        g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+        g.DrawImage(source,0,0,32,32);
+        return bmp;
+    }
+
+    static void SaveSidebarIconBitmap(string id, Bitmap bmp)
+    {
+        try
+        {
+            string path=SidebarIconPath(id);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            bmp.Save(path,System.Drawing.Imaging.ImageFormat.Png);
+        }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){}
+    }
+
+    void ApplySidebarButtonIcon(string id, Bitmap bmp)
+    {
+        if(closing) { bmp.Dispose(); return; }
+        var btn=sidebarItemsFlow.Controls.OfType<ChromeButton>().FirstOrDefault(b=>b.Name==$"sidebar-item-{id}");
+        if(btn is null || btn.IsDisposed) { bmp.Dispose(); return; }
+        btn.CustomIcon?.Dispose();
+        btn.CustomIcon=bmp;
+        btn.Invalidate();
+    }
+
+    async Task FetchAndApplySidebarIconAsync(SidebarItemModel item, ChromeButton btn)
+    {
+        if(!Uri.TryCreate(item.Url,UriKind.Absolute,out var uri)) return;
+        string[] candidates=
+        [
+            $"https://www.google.com/s2/favicons?domain={Uri.EscapeDataString(uri.Host)}&sz=64",
+            $"{uri.Scheme}://{uri.Authority}/favicon.ico"
+        ];
+        using var client=new HttpClient { Timeout=TimeSpan.FromSeconds(8) };
+        foreach(var iconUrl in candidates)
+        {
+            if(closing || btn.IsDisposed) return;
+            try
+            {
+                byte[] data=await client.GetByteArrayAsync(iconUrl);
+                if(data.Length==0) continue;
+                using var ms=new MemoryStream(data);
+                using var img=Image.FromStream(ms);
+                var bmp=ResizeIconBitmap(img);
+                SaveSidebarIconBitmap(item.Id,bmp);
+                if(closing || btn.IsDisposed) { bmp.Dispose(); return; }
+                btn.CustomIcon?.Dispose();
+                btn.CustomIcon=bmp;
+                btn.Invalidate();
+                return;
+            }
+            catch{}
+        }
+    }
+
+    async Task UpdateCustomSidebarFaviconAsync(string itemId, BrowserView view)
+    {
+        try
+        {
+            if(closing || customSidebarView!=view || view.CoreWebView2 is not {} core) return;
+            using var stream=await core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);
+            if(stream is null) return;
+            using var ms=new MemoryStream();
+            await stream.CopyToAsync(ms);
+            if(ms.Length==0 || closing) return;
+            ms.Position=0;
+            using var img=Image.FromStream(ms);
+            var bmp=ResizeIconBitmap(img);
+            SaveSidebarIconBitmap(itemId,bmp);
+            ApplySidebarButtonIcon(itemId,bmp);
+        }
+        catch(Exception ex) when(ex is InvalidOperationException or System.Runtime.InteropServices.COMException or ArgumentException or IOException or ObjectDisposedException){}
     }
 }

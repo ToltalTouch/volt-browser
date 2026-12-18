@@ -99,7 +99,7 @@ sealed partial class BrowserWindow : Form
     bool deepEconomy;
     bool changingTabs;
     bool movingTabs;
-    bool pauseBackgroundMedia = true;
+    bool pauseBackgroundMedia = false;
     long mediaRevision;
     int blocked;
     string memory = "";
@@ -200,7 +200,20 @@ sealed partial class BrowserWindow : Form
                 e.IsInputKey = true;
             }
         };
-        address.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Navigate(address.Text); } };
+        address.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                string raw = address.Text.Trim();
+                if (e.Control && !raw.Any(char.IsWhiteSpace) && !raw.Contains('.') && !raw.Contains(':'))
+                {
+                    raw = $"https://www.{raw}.com";
+                }
+                addressSuggestions?.Hide();
+                Navigate(raw);
+            }
+        };
         tabs.SelectedIndexChanged += (_, _) => SelectTab();
         try { darkMode = !File.Exists(themeFile) || File.ReadAllText(themeFile).Trim() == "dark"; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -329,7 +342,9 @@ sealed partial class BrowserWindow : Form
 
     void SetWebTheme(BrowserView view)
     {
-        view.DefaultBackgroundColor = darkMode ? BrowserTheme.Background : Color.White;
+        // Keep the CSS canvas background white so sites without an explicit body background
+        // (e.g., OLX) do not inherit a dark canvas behind dark text.
+        view.DefaultBackgroundColor = Color.White;
         view.CoreWebView2.Profile.PreferredColorScheme = darkMode
             ? CoreWebView2PreferredColorScheme.Dark : CoreWebView2PreferredColorScheme.Light;
     }
@@ -549,14 +564,26 @@ sealed partial class BrowserWindow : Form
                 }
             };
             // Só intercepta domínios da lista, sem trazer todo o tráfego para a UI.
-            foreach (var domain in ResourcePolicy.TrackerDomains)
+            foreach (var domain in ResourcePolicy.TrackerDomains.Concat(AdBlocker.AdDomains).Distinct(StringComparer.OrdinalIgnoreCase))
                 foreach (var scheme in new[] { "https", "http" })
                     foreach (var host in new[] { domain, "*." + domain })
                         core.AddWebResourceRequestedFilter(scheme + "://" + host + "/*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
             core.WebResourceRequested += (_, e) =>
             {
-                if (!blockTrackers || e.ResourceContext == CoreWebView2WebResourceContext.Document || !ResourcePolicy.IsTracker(e.Request.Uri)) return;
-                e.Response = env.CreateWebResourceResponse(null, 204, "No Content", "Cache-Control: no-store");
+                if (e.ResourceContext == CoreWebView2WebResourceContext.Document) return;
+                bool sitePaused = IsAdBlockPausedFor(tab.Url ?? core.Source);
+                bool isAd = browsing.BlockAds && !sitePaused && AdBlocker.IsAdDomain(e.Request.Uri);
+                bool isTracker = blockTrackers && ResourcePolicy.IsTracker(e.Request.Uri);
+                if (!isAd && !isTracker) return;
+
+                if (e.ResourceContext == CoreWebView2WebResourceContext.Script)
+                {
+                    e.Response = env.CreateWebResourceResponse(new MemoryStream(Array.Empty<byte>()), 200, "OK", "Content-Type: application/javascript; charset=utf-8\r\nCache-Control: no-store");
+                }
+                else
+                {
+                    e.Response = env.CreateWebResourceResponse(null, 204, "No Content", "Cache-Control: no-store");
+                }
                 blocked++;
             };
             core.NavigationStarting += (_, e) =>
@@ -575,7 +602,17 @@ sealed partial class BrowserWindow : Form
             {
                 if (pauseBackgroundMedia && tab != Current) _ = ApplyMediaGuard(tab);
             };
-            core.DOMContentLoaded += (_, _) => { tab.DocumentReady = true; _ = ApplyMediaGuard(tab); _ = UpdateFavicon(tab, view); };
+            core.DOMContentLoaded += (_, _) =>
+            {
+                tab.DocumentReady = true;
+                _ = ApplyMediaGuard(tab);
+                _ = UpdateFavicon(tab, view);
+                if (browsing.BlockAds && !IsAdBlockPausedFor(tab.Url ?? core.Source))
+                {
+                    string adScript = AdBlocker.BuildPageScript(true, browsing.IgnoreAdblockWarnings);
+                    if (!string.IsNullOrEmpty(adScript)) _ = core.ExecuteScriptAsync(adScript);
+                }
+            };
             core.NavigationCompleted += (_, e) =>
             {
                 tab.Loading = false; _ = ApplyMediaGuard(tab);
@@ -632,14 +669,6 @@ sealed partial class BrowserWindow : Form
     {
         if (Current is not { } tab || string.IsNullOrWhiteSpace(input)) return;
         string target = input.Trim();
-        if (!target.Any(char.IsWhiteSpace) && !target.Contains('.') && !target.StartsWith("localhost", StringComparison.OrdinalIgnoreCase))
-        {
-            string? matchedSite = SiteCatalog.PopularSites.FirstOrDefault(s => s.Split('.')[0].Equals(target, StringComparison.OrdinalIgnoreCase));
-            if (matchedSite != null)
-            {
-                target = matchedSite;
-            }
-        }
         await NavigateTab(tab, ResourcePolicy.Address(target));
         if (!closing && Current == tab && tab.Ready) tab.View!.Focus();
     }

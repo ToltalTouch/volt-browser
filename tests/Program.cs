@@ -252,4 +252,28 @@ Check(htmlBookmarks.Count == 2, "Importa favoritos HTML ignorando links javascri
 Check(htmlBookmarks.Any(b => b.Title == "Wikipedia & Enciclopédia" && b.Url == "https://wikipedia.org"), "Decodifica entidades HTML como &amp; no título");
 Check(htmlBookmarks.Any(b => b.Title == "Hacker News" && b.Url == "https://news.ycombinator.com"), "Extrai favorito HTML padrão");
 
+string sampleTakeoutJson = """
+{
+  "Browser History": [
+    { "url": "https://github.com/dotnet", "title": "Dotnet", "time_usec": 1700000000000000 },
+    { "url": "https://github.com/dotnet", "title": "Dotnet Dup", "time_usec": 1699999999000000 },
+    { "url": "chrome://settings", "title": "Settings", "time_usec": 1699999998000000 },
+    { "url": "https://learn.microsoft.com", "title": "Learn", "time_usec": 1699999997000000 }
+  ]
+}
+""";
+var takeoutHistory = BrowserImport.ParseGoogleTakeoutHistoryJson(sampleTakeoutJson);
+Check(takeoutHistory.Count == 2, "Importa histórico do Google Takeout ignorando duplicatas e URLs internas");
+Check(takeoutHistory[0] == "https://github.com/dotnet" && takeoutHistory[1] == "https://learn.microsoft.com", "Preserva URLs válidas do Google Takeout");
+
+// Testes do bloqueador de anúncios nativo
+Check(AdBlocker.IsAdDomain("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"), "Detecta subdomínio de anúncios Google");
+Check(AdBlocker.IsAdDomain("https://securepubads.g.doubleclick.net/tag/js/gpt.js"), "Detecta servidor de anúncios DoubleClick");
+Check(AdBlocker.IsAdDomain("https://cdn.taboola.com/libtrc/impl.js"), "Detecta rede de anúncios Taboola");
+Check(!AdBlocker.IsAdDomain("https://www.google.com/search?q=teste"), "Não bloqueia busca legítima do Google");
+Check(!AdBlocker.IsAdDomain("https://www.olx.com.br/informatica"), "Não bloqueia site comum");
+Check(AdBlocker.BuildPageScript(false, true) == "", "Não gera script quando bloqueador está desativado");
+Check(AdBlocker.BuildPageScript(true, false).Contains("adsbygoogle") && !AdBlocker.BuildPageScript(true, false).Contains("antiAdblockPhrases"), "Gera apenas ocultação cosmética sem anti-adblock quando ignorar avisos está desativado");
+Check(AdBlocker.BuildPageScript(true, true).Contains("antiAdblockPhrases"), "Inclui proteção para ignorar avisos anti-AdBlock quando ativado");
+
 Console.WriteLine($"{checks} verificações passaram.");

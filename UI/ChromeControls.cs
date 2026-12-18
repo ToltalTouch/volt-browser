@@ -41,6 +41,7 @@ sealed class ChromeButton : Button
         return new Bitmap(image);
     });
     internal string Kind = "";
+    internal Image? CustomIcon;
     internal bool Pill;
     internal bool DarkTheme;
     bool hot;
@@ -118,8 +119,15 @@ sealed class ChromeButton : Button
             case "restore":g.DrawRectangle(pen,-5,-2,8,8);g.DrawLines(pen,new PointF[]{new(-2,-5),new(6,-5),new(6,3)});break;
             case "close":g.DrawLine(pen,-4,-4,4,4);g.DrawLine(pen,4,-4,-4,4);break;
             case "home":g.DrawLines(pen,new PointF[]{new(-6,0),new(0,-6),new(6,0)});g.DrawLines(pen,new PointF[]{new(-4,-1),new(-4,6),new(4,6),new(4,-1)});break;
+            default:
+                if (CustomIcon is not null)
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(CustomIcon, new RectangleF(-12, -12, 24, 24));
+                }
+                break;
         }
         g.Restore(state);
-        if (Kind.Length == 0) TextRenderer.DrawText(g,Text,Font,ClientRectangle,color,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
+        if (Kind.Length == 0 && CustomIcon is null) TextRenderer.DrawText(g,Text,Font,ClientRectangle,color,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
     }
 }
