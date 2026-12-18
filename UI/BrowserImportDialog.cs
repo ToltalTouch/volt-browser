@@ -9,45 +9,40 @@ sealed partial class BrowserWindow
         using var dialog = new Form
         {
             Text = "Importar de outros navegadores",
-            ClientSize = new Size((int)(490 * DeviceDpi / 96f), (int)(415 * DeviceDpi / 96f)),
+            AutoScaleMode = AutoScaleMode.Dpi,
+            ClientSize = new Size(520, 450),
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
             MinimizeBox = false,
             BackColor = darkMode ? BrowserTheme.Surface : Color.FromArgb(248, 250, 252),
             ForeColor = darkMode ? BrowserTheme.Text : Color.FromArgb(30, 41, 59),
-            Font = new Font("Segoe UI", 9f)
-        };
-
-        var layout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 5,
+            Font = new Font("Segoe UI", 9f),
             Padding = new Padding(20, 16, 20, 16)
         };
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        BrowserTheme.ApplyTitleBar(dialog, darkMode);
+
+        int contentWidth = 480;
 
         var headerTitle = new Label
         {
             Text = "Importar favoritos, histórico e dados",
-            Font = new Font("Segoe UI", 11f, FontStyle.Bold),
-            ForeColor = darkMode ? Color.FromArgb(14, 165, 233) : Color.FromArgb(2, 132, 199),
+            Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
+            ForeColor = darkMode ? Color.FromArgb(56, 189, 248) : Color.FromArgb(2, 132, 199),
             AutoSize = true,
+            MaximumSize = new Size(contentWidth, 0),
             UseMnemonic = false,
             Margin = new Padding(0, 0, 0, 4)
         };
+
         var headerSubtitle = new Label
         {
             Text = "Importe de navegadores instalados no PC ou conecte sua Conta Google via Google Takeout.",
-            ForeColor = darkMode ? Color.FromArgb(160, 175, 195) : Color.FromArgb(100, 116, 139),
+            ForeColor = darkMode ? Color.FromArgb(165, 180, 200) : Color.FromArgb(100, 116, 139),
             AutoSize = true,
+            MaximumSize = new Size(contentWidth, 0),
             UseMnemonic = false,
-            Margin = new Padding(0, 0, 0, 12)
+            Margin = new Padding(0, 0, 0, 14)
         };
 
         var comboLabel = new Label
@@ -56,16 +51,34 @@ sealed partial class BrowserWindow
             Font = new Font("Segoe UI", 9f, FontStyle.Bold),
             AutoSize = true,
             UseMnemonic = false,
-            Margin = new Padding(0, 0, 0, 4)
+            Margin = new Padding(0, 0, 0, 6)
         };
 
         var browserCombo = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList,
-            Dock = DockStyle.Top,
+            FlatStyle = FlatStyle.Flat,
+            DrawMode = DrawMode.OwnerDrawFixed,
+            ItemHeight = 24,
+            Width = contentWidth,
             Height = 30,
             BackColor = darkMode ? BrowserTheme.Background : Color.White,
-            ForeColor = dialog.ForeColor
+            ForeColor = dialog.ForeColor,
+            Margin = new Padding(0, 0, 0, 12)
+        };
+        browserCombo.DrawItem += (_, e) =>
+        {
+            if (e.Index < 0 || e.Index >= browserCombo.Items.Count) return;
+            bool sel = (e.State & DrawItemState.Selected) != 0;
+            Color bg = sel
+                ? (darkMode ? Color.FromArgb(14, 165, 233) : Color.FromArgb(2, 132, 199))
+                : (darkMode ? BrowserTheme.Background : Color.White);
+            Color fg = sel ? Color.White : dialog.ForeColor;
+            using var b = new SolidBrush(bg);
+            e.Graphics.FillRectangle(b, e.Bounds);
+            TextRenderer.DrawText(e.Graphics, browserCombo.Items[e.Index]?.ToString() ?? "",
+                browserCombo.Font, new Rectangle(e.Bounds.Left + 6, e.Bounds.Top, e.Bounds.Width - 10, e.Bounds.Height),
+                fg, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         };
 
         var detected = BrowserImport.GetDetectedBrowsers();
@@ -100,7 +113,7 @@ sealed partial class BrowserWindow
             AutoSize = true,
             Cursor = Cursors.Hand,
             UseMnemonic = false,
-            Margin = new Padding(0, 10, 0, 2)
+            Margin = new Padding(0, 0, 0, 6)
         };
 
         var checkHistory = new CheckBox
@@ -110,17 +123,18 @@ sealed partial class BrowserWindow
             AutoSize = true,
             Cursor = Cursors.Hand,
             UseMnemonic = false,
-            Margin = new Padding(0, 4, 0, 2)
+            Margin = new Padding(0, 0, 0, 6)
         };
 
         var infoLabel = new Label
         {
             Text = "Os dados importados são salvos localmente no seu VOLT e integrados ao autocompletar.",
             Font = new Font("Segoe UI", 8.25f),
-            ForeColor = darkMode ? Color.FromArgb(140, 155, 175) : Color.FromArgb(100, 116, 139),
+            ForeColor = darkMode ? Color.FromArgb(145, 160, 180) : Color.FromArgb(100, 116, 139),
             AutoSize = true,
+            MaximumSize = new Size(contentWidth, 0),
             UseMnemonic = false,
-            Margin = new Padding(20, 2, 0, 10)
+            Margin = new Padding(0, 2, 0, 14)
         };
 
         void SyncOptionCheckboxes()
@@ -162,11 +176,11 @@ sealed partial class BrowserWindow
         // --- GOOGLE ACCOUNT / TAKEOUT PANEL ---
         var googleBox = new Panel
         {
-            Dock = DockStyle.Top,
-            Height = 76,
-            Padding = new Padding(10, 8, 10, 8),
+            Width = contentWidth,
+            Height = 78,
+            Padding = new Padding(12, 10, 12, 10),
             BackColor = darkMode ? Color.FromArgb(30, 39, 52) : Color.FromArgb(238, 244, 250),
-            Margin = new Padding(0, 4, 0, 8)
+            Margin = new Padding(0, 0, 0, 14)
         };
 
         var googleTitle = new Label
@@ -175,7 +189,7 @@ sealed partial class BrowserWindow
             Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
             ForeColor = dialog.ForeColor,
             Dock = DockStyle.Top,
-            Height = 20,
+            Height = 22,
             UseMnemonic = false
         };
 
@@ -202,40 +216,44 @@ sealed partial class BrowserWindow
         googleBox.Controls.Add(btnGoogleLogin);
         googleBox.Controls.Add(googleTitle);
 
+        // --- BOTTOM BUTTONS ---
         var buttonsPanel = new FlowLayoutPanel
         {
             Dock = DockStyle.Bottom,
             FlowDirection = FlowDirection.RightToLeft,
-            Height = 36,
-            Margin = Padding.Empty
+            Height = 38,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
         };
 
         var btnCancel = new Button
         {
             Text = "Cancelar",
             DialogResult = DialogResult.Cancel,
-            Height = 32,
-            Width = 90,
+            Height = 34,
+            Width = 96,
             Cursor = Cursors.Hand,
             FlatStyle = FlatStyle.Flat,
             BackColor = darkMode ? Color.FromArgb(45, 58, 73) : SystemColors.ButtonFace,
             ForeColor = dialog.ForeColor,
-            Margin = new Padding(6, 0, 0, 0),
+            Margin = new Padding(8, 0, 0, 0),
             UseMnemonic = false
         };
 
         var btnImport = new Button
         {
             Text = "Importar",
-            Height = 32,
-            Width = 100,
+            Height = 34,
+            Width = 110,
             Cursor = Cursors.Hand,
             FlatStyle = FlatStyle.Flat,
             BackColor = Color.FromArgb(14, 165, 233),
             ForeColor = Color.White,
             Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            Margin = Padding.Empty,
             UseMnemonic = false
         };
+        btnImport.FlatAppearance.BorderSize = 0;
 
         btnImport.Click += (_, _) =>
         {
@@ -381,28 +399,29 @@ sealed partial class BrowserWindow
         buttonsPanel.Controls.Add(btnCancel);
         buttonsPanel.Controls.Add(btnImport);
 
-        var topBox = new Panel { Dock = DockStyle.Top, AutoSize = true, Margin = Padding.Empty };
-        topBox.Controls.Add(headerSubtitle);
-        topBox.Controls.Add(headerTitle);
+        var stack = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
 
-        var midBox = new Panel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 4, 0, 6) };
-        browserCombo.Dock = DockStyle.Top;
-        comboLabel.Dock = DockStyle.Top;
-        midBox.Controls.Add(browserCombo);
-        midBox.Controls.Add(comboLabel);
+        stack.Controls.AddRange(new Control[]
+        {
+            headerTitle,
+            headerSubtitle,
+            comboLabel,
+            browserCombo,
+            checkBookmarks,
+            checkHistory,
+            infoLabel,
+            googleBox
+        });
 
-        var optionsBox = new Panel { Dock = DockStyle.Top, AutoSize = true, Margin = new Padding(0, 4, 0, 6) };
-        optionsBox.Controls.Add(infoLabel);
-        optionsBox.Controls.Add(checkHistory);
-        optionsBox.Controls.Add(checkBookmarks);
-
-        layout.Controls.Add(topBox, 0, 0);
-        layout.Controls.Add(midBox, 0, 1);
-        layout.Controls.Add(optionsBox, 0, 2);
-        layout.Controls.Add(googleBox, 0, 3);
-        layout.Controls.Add(buttonsPanel, 0, 4);
-
-        dialog.Controls.Add(layout);
+        dialog.Controls.Add(stack);
+        dialog.Controls.Add(buttonsPanel);
         dialog.AcceptButton = btnImport;
         dialog.CancelButton = btnCancel;
 

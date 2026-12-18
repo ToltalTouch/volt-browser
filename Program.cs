@@ -119,8 +119,16 @@ sealed partial class BrowserWindow : Form
     {
         LoadBrowsingPreferences();
         Text = "VOLT — Navegue sem peso";
-        using(var iconStream=typeof(BrowserWindow).Assembly.GetManifestResourceStream("Volt.AppIcon")!)
-        using(var embeddedIcon=new Icon(iconStream)) Icon=(Icon)embeddedIcon.Clone();
+        using var iconStream = typeof(BrowserWindow).Assembly.GetManifestResourceStream("Volt.AppIcon");
+        if (iconStream is not null)
+        {
+            using var embeddedIcon = new Icon(iconStream);
+            Icon = (Icon)embeddedIcon.Clone();
+        }
+        else if (Icon.ExtractAssociatedIcon(Application.ExecutablePath) is { } exeIcon)
+        {
+            Icon = exeIcon;
+        }
         ShowIcon=true;
         Size = new(1240, 820);
         FormBorderStyle = FormBorderStyle.None;
@@ -215,8 +223,16 @@ sealed partial class BrowserWindow : Form
             }
         };
         tabs.SelectedIndexChanged += (_, _) => SelectTab();
-        try { darkMode = !File.Exists(themeFile) || File.ReadAllText(themeFile).Trim() == "dark"; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        try
+        {
+            darkMode = File.Exists(themeFile)
+                ? File.ReadAllText(themeFile).Trim() == "dark"
+                : BrowserTheme.IsSystemDarkMode();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            darkMode = BrowserTheme.IsSystemDarkMode();
+        }
         var popup = new ContextMenuStrip();
         var dark = new ToolStripMenuItem("Modo escuro") { Checked = darkMode, CheckOnClick = true };
         dark.CheckedChanged += (_, _) =>
@@ -793,8 +809,27 @@ sealed partial class BrowserWindow : Form
             string state = tab.Unloaded ? "Liberada" : tab.Ready && tab.View!.CoreWebView2.IsSuspended ? "Suspensa" : reason.Length > 0 ? reason : tab.SleepResult;
             details.Add(tab.Title + "\n" + state + $" • {Math.Max(0, (int)(DateTime.UtcNow - tab.HiddenSince).TotalSeconds)} s desde a última saída da aba");
         }
-        using var dialog = new Form { Text = "Diagnóstico das abas — VOLT 0.6.7", Size = new(720, 500), StartPosition = FormStartPosition.CenterParent };
-        dialog.Controls.Add(new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Text = string.Join("\r\n\r\n", details), Font = new("Segoe UI", 11) });
+        using var dialog = new Form
+        {
+            Text = "Diagnóstico das abas — VOLT 0.6.7",
+            Size = new(720, 500),
+            StartPosition = FormStartPosition.CenterParent,
+            BackColor = darkMode ? BrowserTheme.Surface : SystemColors.Control,
+            ForeColor = darkMode ? BrowserTheme.Text : SystemColors.ControlText
+        };
+        BrowserTheme.ApplyTitleBar(dialog, darkMode);
+        dialog.Controls.Add(new TextBox
+        {
+            Multiline = true,
+            ReadOnly = true,
+            ScrollBars = ScrollBars.Vertical,
+            Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.None,
+            BackColor = darkMode ? BrowserTheme.Background : Color.White,
+            ForeColor = dialog.ForeColor,
+            Text = string.Join("\r\n\r\n", details),
+            Font = new("Segoe UI", 11)
+        });
         dialog.ShowDialog(this);
     }
 

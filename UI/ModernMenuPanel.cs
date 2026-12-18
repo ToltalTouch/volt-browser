@@ -19,6 +19,7 @@ sealed partial class BrowserWindow
 
     sealed class ChromeMenuTileBtn : Control
     {
+        static readonly Font IconFont = new("Segoe UI Emoji", 11.5f);
         internal string IconGlyph { get; }
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         internal bool Dark { get; set; }
@@ -55,16 +56,20 @@ sealed partial class BrowserWindow
             using var pen = new Pen(border, 1);
             g.DrawPath(pen, path);
 
-            using var iconFont = new Font("Segoe UI Emoji", 12f);
-            TextRenderer.DrawText(g, IconGlyph, iconFont, new Rectangle(0, 6, Width, 24), fg,
+            TextRenderer.DrawText(g, IconGlyph, IconFont, new Rectangle(0, 5, Width, 22), fg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(4, 28, Width - 8, Height - 32), fg,
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(4, 26, Width - 8, Height - 28), fg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
         }
     }
 
     sealed class ChromeMenuRow : Control
     {
+        static readonly Font IconFontRegular = new("Segoe UI Symbol", 9.5f, FontStyle.Regular);
+        static readonly Font IconFontBold = new("Segoe UI Symbol", 9.5f, FontStyle.Bold);
+        static readonly Font ArrowFont = new("Segoe UI", 11f, FontStyle.Bold);
+        static readonly Font ShortcutFont = new("Segoe UI", 8.25f);
+
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         internal string IconGlyph { get; set; }
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -93,7 +98,7 @@ sealed partial class BrowserWindow
             HasSubmenu = hasSubmenu;
             IsToggle = isToggle;
             Checked = isChecked;
-            Height = 34;
+            Height = 30;
             Cursor = Cursors.Hand;
             Font = new Font("Segoe UI", 9f);
             DoubleBuffered = true;
@@ -141,22 +146,22 @@ sealed partial class BrowserWindow
                 ? (Dark ? Color.FromArgb(56, 189, 248) : Color.FromArgb(2, 132, 199))
                 : muted;
 
-            using var iconFont = new Font("Segoe UI Symbol", 9.5f, IsToggle ? FontStyle.Bold : FontStyle.Regular);
-            TextRenderer.DrawText(g, leftGlyph, iconFont, new Rectangle(12, 0, 22, Height), glyphColor,
+            var iconFont = IsToggle ? IconFontBold : IconFontRegular;
+            TextRenderer.DrawText(g, leftGlyph, iconFont, new Rectangle(10, 0, 22, Height), glyphColor,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
 
-            int rightReserve = HasSubmenu ? 28 : (!string.IsNullOrEmpty(ShortcutText) ? 84 : 12);
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(40, 0, Math.Max(40, Width - 40 - rightReserve), Height), fg,
+            int rightReserve = HasSubmenu ? 26 : (!string.IsNullOrEmpty(ShortcutText) ? 80 : 10);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(36, 0, Math.Max(40, Width - 36 - rightReserve), Height), fg,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
 
             if (HasSubmenu)
             {
-                TextRenderer.DrawText(g, "›", new Font("Segoe UI", 11f, FontStyle.Bold), new Rectangle(Width - 26, -1, 18, Height), muted,
+                TextRenderer.DrawText(g, "›", ArrowFont, new Rectangle(Width - 24, -1, 18, Height), muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
             else if (!string.IsNullOrEmpty(ShortcutText))
             {
-                TextRenderer.DrawText(g, ShortcutText, new Font("Segoe UI", 8.25f), new Rectangle(Width - 88, 0, 74, Height), muted,
+                TextRenderer.DrawText(g, ShortcutText, ShortcutFont, new Rectangle(Width - 84, 0, 72, Height), muted,
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
         }
@@ -170,8 +175,8 @@ sealed partial class BrowserWindow
         public ChromeMenuCard()
         {
             DoubleBuffered = true;
-            Padding = new Padding(0, 5, 0, 5);
-            Margin = new Padding(0, 0, 0, 8);
+            Padding = new Padding(0, 3, 0, 3);
+            Margin = new Padding(0, 0, 0, 6);
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
         }
@@ -244,15 +249,57 @@ sealed partial class BrowserWindow
         }
     }
 
-    sealed class ModernToolsDropDown : ToolStripDropDown
+    sealed class ModernMenuPopupWindow : Form
     {
-        public ModernToolsDropDown()
+        public ModernMenuPopupWindow()
         {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
             Padding = Padding.Empty;
-            Margin = Padding.Empty;
-            DropShadowEnabled = true;
-            AutoClose = true;
             DoubleBuffered = true;
+        }
+        protected override bool ShowWithoutActivation => true;
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var p = base.CreateParams;
+                p.ExStyle |= 0x08000000 | 0x80; // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+                return p;
+            }
+        }
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x21) { m.Result = (IntPtr)3; return; }
+            base.WndProc(ref m);
+        }
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (Width < 1 || Height < 1) return;
+            using var shape = CreateRoundedRectPath(new RectangleF(0, 0, Width, Height), 10 * DeviceDpi / 96f);
+            var old = Region;
+            Region = new Region(shape);
+            old?.Dispose();
+        }
+    }
+
+    sealed class MenuMessageFilter(Func<Point, bool> isOutside, Action close) : IMessageFilter
+    {
+        public bool PreFilterMessage(ref Message m)
+        {
+            if (m.Msg == 0x100 && (Keys)(int)m.WParam == Keys.Escape)
+            {
+                close();
+                return true;
+            }
+            if (m.Msg is 0x201 or 0x204 or 0x207 or 0xA1)
+            {
+                if (isOutside(Cursor.Position))
+                    close();
+            }
+            return false;
         }
     }
 
@@ -265,8 +312,10 @@ sealed partial class BrowserWindow
         }
     }
 
-    ModernToolsDropDown? modernToolsPopup;
-    ModernToolsDropDown? modernSubPopup;
+    ModernMenuPopupWindow? modernToolsPopup;
+    ModernMenuPopupWindow? modernSubPopup;
+    MenuMessageFilter? menuMessageFilter;
+    bool menuFilterInstalled;
     Panel? modernMenuPanel;
     Panel? modernSubPanel;
     Label? modernZoomLabel;
@@ -285,29 +334,43 @@ sealed partial class BrowserWindow
     ChromeMenuRow? rowRestoreTabsToggle;
     ChromeMenuRow? activeSubmenuRow;
 
-    readonly System.Windows.Forms.Timer submenuHoverTimer = new() { Interval = 110 };
+    readonly System.Windows.Forms.Timer submenuHoverTimer = new() { Interval = 70 };
     Action? pendingSubmenuAction;
+    readonly Dictionary<string, Panel> cachedSubmenus = new();
+    OutsidePanelClick? outsideMenuClick;
 
     void InitializeModernToolsMenu(Button menuButton)
     {
-        modernToolsPopup = new ModernToolsDropDown();
-        modernSubPopup = new ModernToolsDropDown { AutoClose = false };
+        modernToolsPopup = new ModernMenuPopupWindow();
+        modernSubPopup = new ModernMenuPopupWindow();
+
+        bool IsOutsideAllMenus(Point pt)
+        {
+            bool inMain = modernToolsPopup != null && modernToolsPopup.Visible && modernToolsPopup.Bounds.Contains(pt);
+            bool inSub = modernSubPopup != null && modernSubPopup.Visible && modernSubPopup.Bounds.Contains(pt);
+            return !inMain && !inSub;
+        }
+
+        outsideMenuClick = new OutsidePanelClick(this, IsOutsideAllMenus, CloseAllMenus);
+        menuMessageFilter = new MenuMessageFilter(pt => IsOutsideAllMenus(pt) && !menuButton.RectangleToScreen(menuButton.ClientRectangle).Contains(pt), CloseAllMenus);
+
+        Deactivate += (_, _) => CloseAllMenus();
+        LocationChanged += (_, _) => CloseAllMenus();
+        SizeChanged += (_, _) => CloseAllMenus();
 
         modernToolsPopup.Disposed += (_, _) =>
         {
+            if (menuFilterInstalled && menuMessageFilter != null)
+            {
+                Application.RemoveMessageFilter(menuMessageFilter);
+                menuFilterInstalled = false;
+            }
+            outsideMenuClick?.Dispose();
             submenuHoverTimer.Dispose();
             modernSubPopup?.Dispose();
+            foreach (var p in cachedSubmenus.Values) p.Dispose();
+            cachedSubmenus.Clear();
         };
-
-        modernToolsPopup.Closing += (_, e) =>
-        {
-            if (modernSubPopup != null && modernSubPopup.Visible && modernSubPopup.Bounds.Contains(Cursor.Position))
-            {
-                e.Cancel = true;
-            }
-        };
-
-        modernToolsPopup.Closed += (_, _) => HideSubmenu();
 
         submenuHoverTimer.Tick += (_, _) =>
         {
@@ -316,14 +379,14 @@ sealed partial class BrowserWindow
             pendingSubmenuAction = null;
         };
 
-        int menuWidth = (int)(330 * DeviceDpi / 96f);
-        int innerWidth = menuWidth - (int)(24 * DeviceDpi / 96f);
+        int menuWidth = (int)(328 * DeviceDpi / 96f);
+        int innerWidth = menuWidth - (int)(20 * DeviceDpi / 96f);
 
         var root = new ModernMenuScrollContainer
         {
             Width = menuWidth,
-            AutoScroll = true,
-            Padding = new Padding(12, 10, 12, 10)
+            AutoScroll = false,
+            Padding = new Padding(10, 8, 10, 8)
         };
         modernMenuPanel = root;
 
@@ -342,10 +405,10 @@ sealed partial class BrowserWindow
         var tilesTable = new TableLayoutPanel
         {
             Width = innerWidth,
-            Height = 60,
+            Height = 54,
             RowCount = 1,
             ColumnCount = 2,
-            Margin = new Padding(0, 0, 0, 8),
+            Margin = new Padding(0, 0, 0, 6),
             Padding = Padding.Empty
         };
         tilesTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
@@ -373,15 +436,15 @@ sealed partial class BrowserWindow
         var mainCard = new ChromeMenuCard { Width = innerWidth };
         var mainStack = CreateCardStack(innerWidth);
 
-        var rowEconomy = CreateSubmenuRow("⚡", "Economia e desempenho", innerWidth, BuildEconomySubmenu);
-        var rowPasswords = CreateSubmenuRow("🔑", "Senhas e importação", innerWidth, BuildPasswordsSubmenu);
+        var rowEconomy = CreateSubmenuRow("⚡", "Economia e desempenho", innerWidth, () => GetCachedSubmenu("economy", BuildEconomySubmenu));
+        var rowPasswords = CreateSubmenuRow("🔑", "Senhas e importação", innerWidth, () => GetCachedSubmenu("passwords", BuildPasswordsSubmenu));
         var rowHistory = CreateSubmenuRow("🕒", "Histórico", innerWidth, BuildHistorySubmenu);
         var rowDownloads = CreateActionRow("⬇", "Downloads", "Ctrl+J", innerWidth, () =>
         {
             CloseAllMenus();
             if (Current?.Ready == true) Current.View!.CoreWebView2.OpenDefaultDownloadDialog();
         });
-        var rowAppearance = CreateSubmenuRow("★", "Favoritos e aparência", innerWidth, BuildAppearanceSubmenu);
+        var rowAppearance = CreateSubmenuRow("★", "Favoritos e aparência", innerWidth, () => GetCachedSubmenu("appearance", BuildAppearanceSubmenu));
         var rowPrivacy = CreateSubmenuRow("🛡", "Privacidade e segurança", innerWidth, BuildPrivacySubmenu);
 
         mainStack.Controls.AddRange(new Control[] { rowEconomy, rowPasswords, rowHistory, rowDownloads, rowAppearance, rowPrivacy });
@@ -469,7 +532,7 @@ sealed partial class BrowserWindow
             CloseAllMenus();
             await TogglePictureInPicture();
         });
-        var rowMoreTools = CreateSubmenuRow("🛠", "Mais ferramentas", innerWidth, BuildMoreToolsSubmenu);
+        var rowMoreTools = CreateSubmenuRow("🛠", "Mais ferramentas", innerWidth, () => GetCachedSubmenu("moreTools", BuildMoreToolsSubmenu));
 
         actionsStack.Controls.AddRange(new Control[] { rowPrint, rowPip, rowMoreTools });
         actionsCard.Controls.Add(actionsStack);
@@ -478,7 +541,7 @@ sealed partial class BrowserWindow
         // --- FOOTER CARD ---
         var footerCard = new ChromeMenuCard { Width = innerWidth, Margin = Padding.Empty };
         var footerStack = CreateCardStack(innerWidth);
-        var rowHelp = CreateSubmenuRow("ℹ", "Ajuda e atualizações", innerWidth, BuildHelpSubmenu);
+        var rowHelp = CreateSubmenuRow("ℹ", "Ajuda e atualizações", innerWidth, () => GetCachedSubmenu("help", BuildHelpSubmenu));
         var rowExit = CreateActionRow("🚪", "Sair", "", innerWidth, () =>
         {
             CloseAllMenus();
@@ -489,18 +552,23 @@ sealed partial class BrowserWindow
         flow.Controls.Add(footerCard);
 
         root.Controls.Add(flow);
-
-        int maxHeight = Math.Min((int)(620 * DeviceDpi / 96f), Screen.FromControl(this).WorkingArea.Height - 40);
-        root.Height = Math.Min(flow.PreferredSize.Height + root.Padding.Vertical + 4, maxHeight);
-
-        var host = new ToolStripControlHost(root)
+        flow.PerformLayout();
+        int flowH = flow.GetPreferredSize(new Size(innerWidth, 0)).Height;
+        int maxHeight = Screen.FromControl(this).WorkingArea.Height - 24;
+        if (flowH + root.Padding.Vertical + 4 > maxHeight)
         {
-            Margin = Padding.Empty,
-            Padding = Padding.Empty,
-            AutoSize = false,
-            Size = root.Size
-        };
-        modernToolsPopup.Items.Add(host);
+            root.AutoScroll = true;
+            root.Height = maxHeight;
+        }
+        else
+        {
+            root.AutoScroll = false;
+            root.Height = flowH + root.Padding.Vertical + 4;
+        }
+
+        modernToolsPopup.ClientSize = root.Size;
+        root.Dock = DockStyle.Fill;
+        modernToolsPopup.Controls.Add(root);
 
         menuButton.Click += (_, _) => ShowModernToolsMenu(menuButton);
         ApplyModernMenuTheme(darkMode);
@@ -588,17 +656,13 @@ sealed partial class BrowserWindow
 
         var content = builder();
         modernSubPanel = content;
+        UpdateModernMenuValues();
         ApplyThemeToControlTree(content, darkMode);
 
-        modernSubPopup.Items.Clear();
-        var host = new ToolStripControlHost(content)
-        {
-            Margin = Padding.Empty,
-            Padding = Padding.Empty,
-            AutoSize = false,
-            Size = content.Size
-        };
-        modernSubPopup.Items.Add(host);
+        modernSubPopup.Controls.Clear();
+        modernSubPopup.ClientSize = content.Size;
+        content.Dock = DockStyle.Fill;
+        modernSubPopup.Controls.Add(content);
 
         var rowScreen = row.PointToScreen(Point.Empty);
         var mainBounds = modernToolsPopup.Bounds;
@@ -612,7 +676,8 @@ sealed partial class BrowserWindow
         }
         int y = Math.Clamp(rowScreen.Y - 6, area.Top + 6, Math.Max(area.Top + 6, area.Bottom - content.Height - 6));
 
-        modernSubPopup.Show(x, y);
+        modernSubPopup.Location = new Point(x, y);
+        if (!modernSubPopup.Visible) modernSubPopup.Show(this);
     }
 
     void HideSubmenu()
@@ -629,6 +694,12 @@ sealed partial class BrowserWindow
     void CloseAllMenus()
     {
         submenuHoverTimer.Stop();
+        outsideMenuClick?.Stop();
+        if (menuFilterInstalled && menuMessageFilter != null)
+        {
+            Application.RemoveMessageFilter(menuMessageFilter);
+            menuFilterInstalled = false;
+        }
         HideSubmenu();
         modernToolsPopup?.Hide();
     }
@@ -654,10 +725,20 @@ sealed partial class BrowserWindow
         };
     }
 
+    Panel GetCachedSubmenu(string key, Func<Panel> builder)
+    {
+        if (!cachedSubmenus.TryGetValue(key, out var panel) || panel.IsDisposed)
+        {
+            panel = builder();
+            cachedSubmenus[key] = panel;
+        }
+        return panel;
+    }
+
     // ================= SUBMENU 1: ECONOMIA & DESEMPENHO =================
     Panel BuildEconomySubmenu()
     {
-        int w = (int)(320 * DeviceDpi / 96f);
+        int w = (int)(352 * DeviceDpi / 96f);
         int inner = w - 16;
         var panel = CreateSubmenuContainer(w);
         var stack = CreateCardStack(w - 14);
@@ -680,7 +761,7 @@ sealed partial class BrowserWindow
         var timeLbl = new Label { Text = "Tempo de inatividade:", Font = new Font("Segoe UI", 8.25f), AutoSize = true, Margin = new Padding(10, 4, 0, 2), UseMnemonic = false };
         stack.Controls.Add(timeLbl);
 
-        var timeFlow = new FlowLayoutPanel { Width = inner - 12, AutoSize = true, WrapContents = true, Margin = new Padding(10, 0, 0, 4) };
+        var timeFlow = new FlowLayoutPanel { Width = inner - 16, MaximumSize = new Size(inner - 16, 0), AutoSize = true, WrapContents = true, Margin = new Padding(10, 0, 0, 4) };
         modernTimePills.Clear();
         foreach (var (mins, label) in new[] { (1, "1m"), (3, "3m"), (5, "5m"), (15, "15m"), (30, "30m"), (60, "1h"), (0, "Nunca") })
         {
@@ -695,7 +776,7 @@ sealed partial class BrowserWindow
         var prioLbl = new Label { Text = "Prioridade (manter sempre ativas):", Font = new Font("Segoe UI", 8.25f), AutoSize = true, Margin = new Padding(10, 4, 0, 2), UseMnemonic = false };
         stack.Controls.Add(prioLbl);
 
-        var prioFlow = new FlowLayoutPanel { Width = inner - 12, AutoSize = true, WrapContents = true, Margin = new Padding(10, 0, 0, 4) };
+        var prioFlow = new FlowLayoutPanel { Width = inner - 16, MaximumSize = new Size(inner - 16, 0), AutoSize = true, WrapContents = true, Margin = new Padding(10, 0, 0, 4) };
         modernPriorityPills.Clear();
         foreach (var (count, label) in new[] { (0, "0"), (2, "2"), (3, "3"), (5, "5"), (10, "10") })
         {
@@ -761,7 +842,8 @@ sealed partial class BrowserWindow
 
         stack.Controls.AddRange(new Control[] { actSuspend, actUnload, actDiag });
         panel.Controls.Add(stack);
-        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        stack.PerformLayout();
+        panel.Height = stack.GetPreferredSize(new Size(w - 14, 0)).Height + panel.Padding.Vertical + 6;
         return panel;
     }
 
@@ -781,7 +863,8 @@ sealed partial class BrowserWindow
 
         stack.Controls.AddRange(new Control[] { rPass, rImport });
         panel.Controls.Add(stack);
-        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        stack.PerformLayout();
+        panel.Height = stack.GetPreferredSize(new Size(w - 14, 0)).Height + panel.Padding.Vertical + 4;
         return panel;
     }
 
@@ -826,7 +909,8 @@ sealed partial class BrowserWindow
         }
 
         panel.Controls.Add(stack);
-        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        stack.PerformLayout();
+        panel.Height = stack.GetPreferredSize(new Size(w - 14, 0)).Height + panel.Padding.Vertical + 4;
         return panel;
     }
 
@@ -874,7 +958,8 @@ sealed partial class BrowserWindow
         stack.Controls.Add(rowRestoreTabsToggle);
 
         panel.Controls.Add(stack);
-        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        stack.PerformLayout();
+        panel.Height = stack.GetPreferredSize(new Size(w - 14, 0)).Height + panel.Padding.Vertical + 4;
         return panel;
     }
 
@@ -975,7 +1060,8 @@ sealed partial class BrowserWindow
         stack.Controls.Add(rClear);
 
         panel.Controls.Add(stack);
-        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        stack.PerformLayout();
+        panel.Height = stack.GetPreferredSize(new Size(w - 14, 0)).Height + panel.Padding.Vertical + 4;
         return panel;
     }
 
@@ -1001,7 +1087,8 @@ sealed partial class BrowserWindow
 
         stack.Controls.AddRange(new Control[] { rSidebar, rShortcuts });
         panel.Controls.Add(stack);
-        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        stack.PerformLayout();
+        panel.Height = stack.GetPreferredSize(new Size(w - 14, 0)).Height + panel.Padding.Vertical + 4;
         return panel;
     }
 
@@ -1042,7 +1129,8 @@ sealed partial class BrowserWindow
         stack.Controls.Add(rAbout);
 
         panel.Controls.Add(stack);
-        panel.Height = stack.PreferredSize.Height + panel.Padding.Vertical;
+        stack.PerformLayout();
+        panel.Height = stack.GetPreferredSize(new Size(w - 14, 0)).Height + panel.Padding.Vertical + 4;
         return panel;
     }
 
@@ -1080,6 +1168,7 @@ sealed partial class BrowserWindow
             BackColor = darkMode ? BrowserTheme.Surface : SystemColors.Control,
             ForeColor = darkMode ? BrowserTheme.Text : SystemColors.ControlText
         };
+        BrowserTheme.ApplyTitleBar(dialog, darkMode);
         var label = new Label
         {
             Text = "Manter as primeiras N abas ativas (da esquerda para a direita):\nElas nunca entrarão em modo de economia.",
@@ -1259,6 +1348,12 @@ sealed partial class BrowserWindow
     {
         if (modernToolsPopup == null || modernMenuPanel == null) return;
 
+        if (modernToolsPopup.Visible)
+        {
+            CloseAllMenus();
+            return;
+        }
+
         HideSubmenu();
         UpdateModernMenuValues();
         ApplyModernMenuTheme(darkMode);
@@ -1276,6 +1371,13 @@ sealed partial class BrowserWindow
             targetY = Math.Max(windowRect.Top + 6, buttonScreen.Y - menuSize.Height - 2);
         }
 
-        modernToolsPopup.Show(targetX, targetY);
+        modernToolsPopup.Location = new Point(targetX, targetY);
+        modernToolsPopup.Show(this);
+        outsideMenuClick?.Start();
+        if (!menuFilterInstalled && menuMessageFilter != null)
+        {
+            Application.AddMessageFilter(menuMessageFilter);
+            menuFilterInstalled = true;
+        }
     }
 }

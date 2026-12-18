@@ -214,12 +214,25 @@ sealed partial class BrowserWindow
             BackColor=darkMode?BrowserTheme.Surface:SystemColors.Control,
             ForeColor=darkMode?BrowserTheme.Text:SystemColors.ControlText
         };
+        BrowserTheme.ApplyTitleBar(dialog,darkMode);
 
         var nameLabel=new Label {Text="Nome do atalho:",Bounds=new(20,16,420,20),ForeColor=dialog.ForeColor};
         var nameInput=new TextBox {Bounds=new(20,38,420,28),BackColor=darkMode?BrowserTheme.Background:Color.White,ForeColor=dialog.ForeColor};
 
         var urlLabel=new Label {Text="Endereço (URL):",Bounds=new(20,74,420,20),ForeColor=dialog.ForeColor};
         var urlInput=new TextBox {Bounds=new(20,96,420,28),BackColor=darkMode?BrowserTheme.Background:Color.White,ForeColor=dialog.ForeColor};
+
+        if(Current?.Url is { } activeUrl && ResourcePolicy.IsHttp(activeUrl) && Uri.TryCreate(activeUrl,UriKind.Absolute,out var activeUri))
+        {
+            string homeUrl=$"{activeUri.Scheme}://{activeUri.Authority}/";
+            string hostLabel=activeUri.Host;
+            if(hostLabel.StartsWith("www.",StringComparison.OrdinalIgnoreCase)) hostLabel=hostLabel[4..];
+            int dotIdx=hostLabel.IndexOf('.');
+            string cleanName=dotIdx>0?hostLabel[..dotIdx]:hostLabel;
+            if(cleanName.Length>0) cleanName=char.ToUpperInvariant(cleanName[0])+cleanName[1..];
+            nameInput.Text=cleanName;
+            urlInput.Text=homeUrl;
+        }
 
         var presetsLabel=new Label {Text="Atalhos rápidos:",Bounds=new(20,132,420,20),ForeColor=dialog.ForeColor};
         var presetsFlow=new FlowLayoutPanel {Bounds=new(20,154,420,40),WrapContents=true};

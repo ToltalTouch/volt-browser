@@ -1,9 +1,71 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Volt;
 
 static class BrowserTheme
 {
+    public static bool IsSystemDarkMode()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+                if (key?.GetValue("AppsUseLightTheme") is int value)
+                    return value == 0;
+            }
+            catch { }
+            return false;
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                string? gtkTheme = Environment.GetEnvironmentVariable("GTK_THEME");
+                if (!string.IsNullOrEmpty(gtkTheme) && gtkTheme.Contains("dark", StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                using var proc = Process.Start(new ProcessStartInfo
+                {
+                    FileName = "gsettings",
+                    Arguments = "get org.gnome.desktop.interface color-scheme",
+                    RedirectStandardOutput = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                });
+                if (proc is not null && proc.WaitForExit(300))
+                {
+                    string output = proc.StandardOutput.ReadToEnd();
+                    if (output.Contains("prefer-dark", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        return false;
+    }
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    public static void ApplyTitleBar(Form form, bool dark)
+    {
+        void SetAttr()
+        {
+            if (!form.IsHandleCreated) return;
+            int value = dark ? 1 : 0;
+            if (DwmSetWindowAttribute(form.Handle, 20, ref value, sizeof(int)) != 0)
+                DwmSetWindowAttribute(form.Handle, 19, ref value, sizeof(int));
+        }
+
+        if (form.IsHandleCreated) SetAttr();
+        else form.HandleCreated += (_, _) => SetAttr();
+    }
     sealed record Original(Color Back, Color Fore, Color Border);
     static readonly ConditionalWeakTable<Control, Original> originals = new();
     public static Color Background => Color.FromArgb(24, 30, 39);
