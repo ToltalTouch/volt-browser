@@ -138,14 +138,20 @@ sealed partial class BrowserWindow
             sidebarItemsFlow.Controls.Clear();
 
             // WhatsApp button
+            var waModel=new SidebarItemModel {Id="whatsapp",Title="WhatsApp",Url="https://web.whatsapp.com/"};
+            var waCachedIcon=LoadSidebarIcon("whatsapp");
             var whatsapp=new ChromeButton
             {
-                Kind="whatsapp",Width=40,Height=40,Margin=new(0,2,0,4),
-                BackColor=Color.FromArgb(239,244,248),ForeColor=Color.White,Tag="chrome",AccessibleName="Abrir ou ocultar WhatsApp"
+                Text="WA",CustomIcon=waCachedIcon,Width=40,Height=40,Margin=new(0,2,0,4),
+                BackColor=Color.FromArgb(239,244,248),ForeColor=darkMode?BrowserTheme.Text:Color.FromArgb(37,51,67),
+                Font=new("Segoe UI",9f,FontStyle.Bold),Tag="chrome",AccessibleName="Abrir ou ocultar WhatsApp"
             };
+            whatsapp.Name="sidebar-item-whatsapp";
             whatsapp.Click+=async(_,_)=>await ToggleSidebarItem("whatsapp","WhatsApp","https://web.whatsapp.com/");
+            whatsapp.Disposed+=(_,_)=>{whatsapp.CustomIcon?.Dispose();whatsapp.CustomIcon=null;};
             chromeTips.SetToolTip(whatsapp,"WhatsApp");
             sidebarItemsFlow.Controls.Add(whatsapp);
+            if(waCachedIcon is null) _=FetchAndApplySidebarIconAsync(waModel,whatsapp);
 
             // Custom items
             foreach(var item in browsing.SidebarItems)
@@ -437,6 +443,7 @@ sealed partial class BrowserWindow
             SetWebTheme(view);view.SetPageVisible(whatsAppPanel.Visible,true);
             var core=view.CoreWebView2;core.Settings.AreDevToolsEnabled=false;
             core.NewWindowRequested+=(_,e)=>{e.Handled=true;if(e.IsUserInitiated && ResourcePolicy.IsHttp(e.Uri))_ = AddTab(e.Uri);};
+            core.FaviconChanged+=(_,_)=>_=UpdateCustomSidebarFaviconAsync("whatsapp",view);
             core.NavigationStarting+=(_,e)=>
             {
                 if(e.IsUserInitiated && Uri.TryCreate(e.Uri,UriKind.Absolute,out var uri) && ResourcePolicy.IsHttp(e.Uri) && uri.Host!="web.whatsapp.com")
@@ -581,7 +588,7 @@ sealed partial class BrowserWindow
     {
         try
         {
-            if(closing || customSidebarView!=view || view.CoreWebView2 is not {} core) return;
+            if(closing || (customSidebarView!=view && whatsAppView!=view) || view.CoreWebView2 is not {} core) return;
             using var stream=await core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);
             if(stream is null) return;
             using var ms=new MemoryStream();

@@ -359,11 +359,18 @@ sealed partial class BrowserWindow
             if (historyToImport.Count > 0)
             {
                 var existingHistoryUrls = new HashSet<string>(browsing.History, StringComparer.OrdinalIgnoreCase);
+                var importNow = DateTime.UtcNow;
                 foreach (var url in historyToImport)
                 {
                     if (SafeSuggestion(url) && existingHistoryUrls.Add(url))
                     {
                         browsing.History.Add(url);
+                        browsing.DetailedHistory.Add(new HistoryVisit
+                        {
+                            Url = url,
+                            Title = "",
+                            VisitedAtUtc = importNow.AddSeconds(-addedHistory)
+                        });
                         addedHistory++;
                         if (browsing.History.Count >= 1000) break;
                     }

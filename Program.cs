@@ -113,6 +113,7 @@ sealed partial class BrowserWindow : Form
     bool sweeping;
     bool closing;
     bool economy = true;
+    OutsidePanelClick? outsideDownloadClick;
     BrowserTab? Current => tabs.SelectedTab is { } page && items.TryGetValue(page, out var tab) ? tab : null;
 
     public BrowserWindow(string? initialUrl = null)
@@ -153,7 +154,7 @@ sealed partial class BrowserWindow : Form
         pip.AccessibleName="Picture-in-Picture (Vídeo flutuante) [Alt+P]";
         pip.Click+=async(_,_)=>await TogglePictureInPicture();
         favorite.Click+=(_,_)=>AddBookmark();
-        downloads.Click+=(_,_)=>{if(Current?.Ready==true)Current.View!.CoreWebView2.OpenDefaultDownloadDialog();};
+        downloads.Click+=(_,_)=>ToggleDownloadsDialog();
         toolbar.Controls.Add(back,0,0);toolbar.Controls.Add(forward,1,0);toolbar.Controls.Add(reload,2,0);toolbar.Controls.Add(home,3,0);
         var addressPanel=new RoundedSurface {Dock=DockStyle.Fill,Padding=new(12,0,12,0),BackColor=Color.White,Tag="surface",Margin=new(4,1,6,1)};
         address.Font=new("Segoe UI",10);var addressHost=new CenteredTextHost(address) {Dock=DockStyle.Fill,Tag="surface",BackColor=Color.White};
@@ -233,6 +234,7 @@ sealed partial class BrowserWindow : Form
         {
             darkMode = BrowserTheme.IsSystemDarkMode();
         }
+        ApplyAppIcon(darkMode);
         var popup = new ContextMenuStrip();
         var dark = new ToolStripMenuItem("Modo escuro") { Checked = darkMode, CheckOnClick = true };
         dark.CheckedChanged += (_, _) =>
@@ -287,6 +289,22 @@ sealed partial class BrowserWindow : Form
         InitializeBookmarks();
         BuildBrowserMenu(popup, menu, dark, saver, blockers, mediaPolicy, deep, automatic);
         InitializeWindowPlacement();
+        outsideDownloadClick = new OutsidePanelClick(this, pt =>
+        {
+            if (Current?.Ready != true || Current.View is not { } view || !view.CoreWebView2.IsDefaultDownloadDialogOpen)
+                return false;
+            if (downloadsButton.RectangleToScreen(downloadsButton.ClientRectangle).Contains(pt))
+                return false;
+            var viewRect = view.RectangleToScreen(view.ClientRectangle);
+            float scale = DeviceDpi / 96f;
+            var dialogRect = new Rectangle(
+                viewRect.Right - (int)(410 * scale),
+                viewRect.Top,
+                (int)(410 * scale),
+                (int)(520 * scale));
+            return !dialogRect.Contains(pt);
+        }, CloseDownloadsDialog);
+        Deactivate += (_, _) => CloseDownloadsDialog();
         timer.Tick += async (_, _) => { await SuspendTabs(false); await SweepWhatsApp(); UpdateChrome(); ReleaseMemoryPressure(); };
         Shown += async (_, _) =>
         {
@@ -353,7 +371,40 @@ sealed partial class BrowserWindow : Form
             timer.Dispose();
             popup.Dispose();
             chromeTips.Dispose();
+            outsideDownloadClick?.Dispose();
         };
+    }
+
+    void ApplyAppIcon(bool isDark)
+    {
+        string resourceName = isDark ? "Volt.AppIconDark" : "Volt.AppIcon";
+        using var iconStream = typeof(BrowserWindow).Assembly.GetManifestResourceStream(resourceName)
+            ?? typeof(BrowserWindow).Assembly.GetManifestResourceStream("Volt.AppIcon");
+        if (iconStream is not null)
+        {
+            using var embeddedIcon = new Icon(iconStream);
+            var old = Icon;
+            Icon = (Icon)embeddedIcon.Clone();
+            old?.Dispose();
+        }
+        else if (Icon is null && Icon.ExtractAssociatedIcon(Application.ExecutablePath) is { } exeIcon)
+        {
+            Icon = exeIcon;
+        }
+
+        if (IsHandleCreated && Icon is not null)
+        {
+            const int WM_SETICON = 0x0080;
+            SendMessage(Handle, WM_SETICON, (IntPtr)0, Icon.Handle);
+            SendMessage(Handle, WM_SETICON, (IntPtr)1, Icon.Handle);
+        }
+
+        if (sidebarLogo is not null)
+        {
+            var oldImg = sidebarLogo.Image;
+            sidebarLogo.Image = Icon?.ToBitmap();
+            oldImg?.Dispose();
+        }
     }
 
     void SetWebTheme(BrowserView view)
@@ -634,7 +685,7 @@ sealed partial class BrowserWindow : Form
                 tab.Loading = false; _ = ApplyMediaGuard(tab);
                 if(!closing && tab.View==view && e.IsSuccess)
                 {
-                    RememberAddress(core.Source);
+                    RememberAddress(core.Source, core.DocumentTitle);
                     ApplySavedZoom(tab, view);
                     _ = UpdateFavicon(tab, view);
                 }
@@ -659,6 +710,12 @@ sealed partial class BrowserWindow : Form
                     if (tab.View == view && !finished && operation.State != CoreWebView2DownloadState.InProgress)
                     { finished = true; tab.Downloads = Math.Max(0, tab.Downloads - 1); }
                 };
+            };
+            core.IsDefaultDownloadDialogOpenChanged += (_, _) =>
+            {
+                if (closing || tab.View != view) return;
+                if (core.IsDefaultDownloadDialogOpen) outsideDownloadClick?.Start();
+                else outsideDownloadClick?.Stop();
             };
             core.ProcessFailed += (_, _) => { if (!closing) status.Text = "Uma página parou de responder. Recarregue a aba."; };
             await InstallMediaGuard(tab, view);
@@ -689,6 +746,26 @@ sealed partial class BrowserWindow : Form
         if (!closing && Current == tab && tab.Ready) tab.View!.Focus();
     }
 
+    void ToggleDownloadsDialog()
+    {
+        if (Current?.Ready != true) return;
+        var core = Current.View!.CoreWebView2;
+        if (core.IsDefaultDownloadDialogOpen) CloseDownloadsDialog();
+        else core.OpenDefaultDownloadDialog();
+    }
+
+    void CloseDownloadsDialog()
+    {
+        outsideDownloadClick?.Stop();
+        if (closing || Current?.Ready != true) return;
+        try
+        {
+            var core = Current.View!.CoreWebView2;
+            if (core.IsDefaultDownloadDialogOpen) core.CloseDefaultDownloadDialog();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+    }
+
     void SelectTab()
     {
         if (closing || movingTabs) return;
@@ -712,6 +789,7 @@ sealed partial class BrowserWindow : Form
 
     async Task InstallMediaGuard(BrowserTab tab, BrowserView view)
     {
+        if (!pauseBackgroundMedia) return;
         try
         {
             bool enabled;
@@ -732,7 +810,7 @@ sealed partial class BrowserWindow : Form
 
     async Task ApplyMediaGuard(BrowserTab tab)
     {
-        if (closing || !tab.Ready || tab.View is not { } view) return;
+        if (!pauseBackgroundMedia || closing || !tab.Ready || tab.View is not { } view) return;
         string script = MediaGuard.Update(pauseBackgroundMedia, tab != Current, ++mediaRevision);
         // Uma página suspensa já não reproduz. Não acordá-la só para atualizar a política.
         try
@@ -1000,7 +1078,14 @@ sealed partial class BrowserWindow : Form
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if(addressSuggestions?.HandleKey(keyData)==true)return true;
+        if (keyData == Keys.Escape && Current?.Ready == true && Current.View!.CoreWebView2.IsDefaultDownloadDialogOpen)
+        {
+            CloseDownloadsDialog();
+            return true;
+        }
         if (keyData == (Keys.Control | Keys.L)) { address.Focus(); address.SelectAll(); return true; }
+        if (keyData == (Keys.Control | Keys.J)) { ToggleDownloadsDialog(); return true; }
+        if (keyData == (Keys.Control | Keys.H)) { ShowHistoryDialog(); return true; }
         if (keyData == (Keys.Control | Keys.T)) { _ = AddTab(); return true; }
         if (keyData == (Keys.Control | Keys.W)) { CloseTab(); return true; }
         if (keyData == (Keys.Control | Keys.Shift | Keys.B)) { ToggleBookmarksBar(); return true; }

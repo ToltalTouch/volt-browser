@@ -12,11 +12,20 @@ sealed partial class BrowserWindow
         public string Url { get; set; } = "";
     }
 
+    public sealed class HistoryVisit
+    {
+        public string Url { get; set; } = "";
+        public string Title { get; set; } = "";
+        public DateTime VisitedAtUtc { get; set; } = DateTime.UtcNow;
+    }
+
     sealed class BrowsingPreferences
     {
         public int SleepMinutes { get; set; } = 5;
         public int PriorityTabs { get; set; } = 0;
         public List<string> History { get; set; } = new();
+        public List<HistoryVisit> DetailedHistory { get; set; } = new();
+        public string HistoryAutoDelete { get; set; } = "never";
         public bool ShowBookmarksBar { get; set; } = true;
         public Dictionary<string, double> SiteZoomLevels { get; set; } = new(StringComparer.OrdinalIgnoreCase);
         public bool RestoreTabsOnStartup { get; set; } = true;
@@ -46,6 +55,64 @@ sealed partial class BrowserWindow
         browsing.SavedSessionTabs ??= new();
         browsing.SidebarItems ??= new();
         browsing.AdBlockWhitelist ??= new(StringComparer.OrdinalIgnoreCase);
+        browsing.DetailedHistory ??= new();
+        if (browsing.HistoryAutoDelete is not ("never" or "week" or "month"))
+            browsing.HistoryAutoDelete = "never";
+
+        if (browsing.DetailedHistory.Count == 0 && browsing.History.Count > 0)
+        {
+            var now = DateTime.UtcNow;
+            for (int i = 0; i < browsing.History.Count; i++)
+            {
+                string u = browsing.History[i];
+                if (SafeSuggestion(u))
+                    browsing.DetailedHistory.Add(new HistoryVisit { Url = u, Title = "", VisitedAtUtc = now.AddMinutes(-i) });
+            }
+        }
+        else
+        {
+            browsing.DetailedHistory = browsing.DetailedHistory
+                .Where(v => SafeSuggestion(v.Url))
+                .OrderByDescending(v => v.VisitedAtUtc)
+                .Take(2000)
+                .ToList();
+        }
+        ApplyHistoryAutoDelete(save: false);
+    }
+
+    void ApplyHistoryAutoDelete(bool save = true)
+    {
+        if (browsing.HistoryAutoDelete is "week" or "month")
+        {
+            TimeSpan maxAge = browsing.HistoryAutoDelete == "week" ? TimeSpan.FromDays(7) : TimeSpan.FromDays(30);
+            DateTime cutoff = DateTime.UtcNow - maxAge;
+            browsing.DetailedHistory.RemoveAll(v => v.VisitedAtUtc < cutoff);
+            SyncHistoryUrlsFromDetailed();
+            if (save)
+            {
+                SaveBrowsingPreferences();
+                RefreshAddressSuggestions();
+            }
+        }
+    }
+
+    void SyncHistoryUrlsFromDetailed()
+    {
+        browsing.History = browsing.DetailedHistory
+            .Select(v => v.Url)
+            .Where(SafeSuggestion)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(1000)
+            .ToList();
+    }
+
+    void ClearAllHistory()
+    {
+        browsing.History.Clear();
+        browsing.DetailedHistory.Clear();
+        SaveBrowsingPreferences();
+        RefreshAddressSuggestions();
+        status.Text = "Histórico de endereços limpo com sucesso.";
     }
 
     bool IsAdBlockPausedFor(string? url)
@@ -106,12 +173,23 @@ sealed partial class BrowserWindow
         addressSuggestions?.SetValues(values);
     }
 
-    void RememberAddress(string url)
+    void RememberAddress(string url, string? title = null)
     {
         if(!SafeSuggestion(url))return;
         browsing.History.RemoveAll(u=>u.Equals(url,StringComparison.OrdinalIgnoreCase));
         browsing.History.Insert(0,url);
         if(browsing.History.Count>1000)browsing.History.RemoveRange(1000,browsing.History.Count-1000);
+
+        browsing.DetailedHistory.RemoveAll(v => v.Url.Equals(url, StringComparison.OrdinalIgnoreCase));
+        browsing.DetailedHistory.Insert(0, new HistoryVisit
+        {
+            Url = url,
+            Title = string.IsNullOrWhiteSpace(title) ? "" : title.Trim(),
+            VisitedAtUtc = DateTime.UtcNow
+        });
+        if (browsing.DetailedHistory.Count > 2000)
+            browsing.DetailedHistory.RemoveRange(2000, browsing.DetailedHistory.Count - 2000);
+
         SaveBrowsingPreferences();RefreshAddressSuggestions();
     }
 

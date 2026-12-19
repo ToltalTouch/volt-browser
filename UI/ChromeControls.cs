@@ -34,22 +34,6 @@ sealed class RoundedSurface : Panel
 
 sealed class ChromeButton : Button
 {
-    static readonly Lazy<Image?> WhatsAppIcon=new(()=>
-    {
-        using var stream=typeof(ChromeButton).Assembly.GetManifestResourceStream("Volt.WhatsAppIcon");
-        if(stream is not null)
-        {
-            using var image=Image.FromStream(stream);
-            return new Bitmap(image);
-        }
-        string diskPath=Path.Combine(AppContext.BaseDirectory,"Assets","WhatsApp.png");
-        if(File.Exists(diskPath))
-        {
-            using var image=Image.FromFile(diskPath);
-            return new Bitmap(image);
-        }
-        return null;
-    });
     internal string Kind = "";
     internal Image? CustomIcon;
     internal bool Pill;
@@ -104,17 +88,6 @@ sealed class ChromeButton : Button
             case "forward": g.DrawLines(pen,new PointF[]{new(-2,-5),new(3,0),new(-2,5)}); break;
             case "reload": g.DrawArc(pen,-5,-5,10,10,35,290); g.DrawLines(pen,new PointF[]{new(5,-5),new(5,-1),new(1,-1)}); break;
             case "search": g.DrawEllipse(pen,-6,-6,9,9);g.DrawLine(pen,1,1,6,6);break;
-            case "whatsapp":
-                if(WhatsAppIcon.Value is { } waImg)
-                {
-                    g.InterpolationMode=InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(waImg,new RectangleF(-14,-14,28,28));
-                }
-                else
-                {
-                    g.DrawEllipse(pen,-8,-8,16,16);
-                }
-                break;
             case "lens":
                 g.DrawLines(pen,new PointF[]{new(-6,-2),new(-6,-5),new(-2,-5)});
                 g.DrawLines(pen,new PointF[]{new(2,-5),new(6,-5),new(6,-2)});

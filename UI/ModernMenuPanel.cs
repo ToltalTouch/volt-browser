@@ -442,7 +442,7 @@ sealed partial class BrowserWindow
         var rowDownloads = CreateActionRow("⬇", "Downloads", "Ctrl+J", innerWidth, () =>
         {
             CloseAllMenus();
-            if (Current?.Ready == true) Current.View!.CoreWebView2.OpenDefaultDownloadDialog();
+            ToggleDownloadsDialog();
         });
         var rowAppearance = CreateSubmenuRow("★", "Favoritos e aparência", innerWidth, () => GetCachedSubmenu("appearance", BuildAppearanceSubmenu));
         var rowPrivacy = CreateSubmenuRow("🛡", "Privacidade e segurança", innerWidth, BuildPrivacySubmenu);
@@ -876,13 +876,14 @@ sealed partial class BrowserWindow
         var panel = CreateSubmenuContainer(w);
         var stack = CreateCardStack(w - 14);
 
+        var rShowAll = new ChromeMenuRow("📜", "Ver todo o histórico…", "Ctrl+H") { Width = inner };
+        rShowAll.Click += (_, _) => ShowHistoryDialog();
+        stack.Controls.Add(rShowAll);
+
         var rClear = new ChromeMenuRow("🗑", "Limpar histórico de endereços") { Width = inner };
         rClear.Click += (_, _) =>
         {
-            browsing.History.Clear();
-            SaveBrowsingPreferences();
-            RefreshAddressSuggestions();
-            status.Text = "Histórico de endereços limpo com sucesso.";
+            ClearAllHistory();
             CloseAllMenus();
         };
         stack.Controls.Add(rClear);
@@ -1048,13 +1049,14 @@ sealed partial class BrowserWindow
 
         stack.Controls.Add(CreateSubmenuDivider(inner - 12, darkMode));
 
+        var rShowAll = new ChromeMenuRow("📜", "Ver todo o histórico…", "Ctrl+H") { Width = inner };
+        rShowAll.Click += (_, _) => ShowHistoryDialog();
+        stack.Controls.Add(rShowAll);
+
         var rClear = new ChromeMenuRow("🗑", "Limpar histórico de endereços") { Width = inner };
         rClear.Click += (_, _) =>
         {
-            browsing.History.Clear();
-            SaveBrowsingPreferences();
-            RefreshAddressSuggestions();
-            status.Text = "Histórico de endereços limpo com sucesso.";
+            ClearAllHistory();
             CloseAllMenus();
         };
         stack.Controls.Add(rClear);
@@ -1137,6 +1139,7 @@ sealed partial class BrowserWindow
     void ToggleDarkMode()
     {
         darkMode = !darkMode;
+        ApplyAppIcon(darkMode);
         using (var redraw = new ThemeRedraw(this)) BrowserTheme.Apply(this, darkMode);
         addressSuggestions?.ApplyTheme(darkMode);
         ApplyModernMenuTheme(darkMode);
