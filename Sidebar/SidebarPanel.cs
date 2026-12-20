@@ -360,7 +360,8 @@ sealed partial class BrowserWindow
             if(closing || customSidebarView!=view)return;
             SetWebTheme(view);
             var core=view.CoreWebView2;
-            core.Settings.AreDevToolsEnabled=false;
+            HardenWebViewSettings(core.Settings);
+            core.NavigationStarting+=(_,e)=>{if(!ResourcePolicy.IsHttp(e.Uri) && e.Uri!="about:blank")e.Cancel=true;};
             core.NewWindowRequested+=(_,e)=>{e.Handled=true;if(e.IsUserInitiated && ResourcePolicy.IsHttp(e.Uri))_=AddTab(e.Uri);};
             core.FaviconChanged+=(_,_)=>{if(currentSidebarItemId is {} sid && sid!="whatsapp")_=UpdateCustomSidebarFaviconAsync(sid,view);};
             core.NavigationCompleted+=(_,e)=>{if(e.IsSuccess && currentSidebarItemId is {} sid && sid!="whatsapp")_=UpdateCustomSidebarFaviconAsync(sid,view);};
@@ -441,12 +442,13 @@ sealed partial class BrowserWindow
             environment=env;await view.EnsureCoreWebView2Async(env);
             if(closing || whatsAppView!=view)return;
             SetWebTheme(view);view.SetPageVisible(whatsAppPanel.Visible,true);
-            var core=view.CoreWebView2;core.Settings.AreDevToolsEnabled=false;
+            var core=view.CoreWebView2;HardenWebViewSettings(core.Settings);
             core.NewWindowRequested+=(_,e)=>{e.Handled=true;if(e.IsUserInitiated && ResourcePolicy.IsHttp(e.Uri))_ = AddTab(e.Uri);};
             core.FaviconChanged+=(_,_)=>_=UpdateCustomSidebarFaviconAsync("whatsapp",view);
             core.NavigationStarting+=(_,e)=>
             {
-                if(e.IsUserInitiated && Uri.TryCreate(e.Uri,UriKind.Absolute,out var uri) && ResourcePolicy.IsHttp(e.Uri) && uri.Host!="web.whatsapp.com")
+                if(!ResourcePolicy.IsHttp(e.Uri) && e.Uri!="about:blank"){e.Cancel=true;return;}
+                if(e.IsUserInitiated && Uri.TryCreate(e.Uri,UriKind.Absolute,out var uri) && uri.Host!="web.whatsapp.com")
                 {e.Cancel=true;_ = AddTab(e.Uri);}
             };
             core.DownloadStarting+=(_,e)=>

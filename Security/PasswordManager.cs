@@ -79,6 +79,11 @@ sealed partial class BrowserWindow
             if(list.SelectedRows.Count==0 || list.SelectedRows[0].Tag is not PasswordEntry entry)return;
             if(Current is not {Ready:true,View:{} view} tab || PasswordRules.Origin(tab.Url??"")!=entry.Origin)
             {statusLabel.Text="Abra a página de login do mesmo endereço (protocolo, domínio e porta) antes de preencher.";return;}
+            if(ResourcePolicy.ConnectionSecurity(tab.Url)==ConnectionSecurityKind.InsecureHttp
+                && MessageBox.Show(dialog,
+                    "Atenção: esta página usa HTTP (conexão sem criptografia).\nEnviar sua senha aqui pode expô-la na rede.\n\nDeseja preencher mesmo assim?",
+                    "Conexão não segura (HTTP)",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)
+            {statusLabel.Text="Preenchimento cancelado por segurança (conexão HTTP não criptografada).";return;}
             busy=true;UpdateActions();
             try
             {

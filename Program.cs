@@ -22,6 +22,9 @@ sealed class BrowserAppContext : ApplicationContext
 {
     private static readonly HashSet<Form> activeWindows = new();
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetTopWindow(IntPtr hwnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+
     public BrowserAppContext(Form initialWindow)
     {
         TrackWindow(initialWindow);
@@ -39,6 +42,30 @@ sealed class BrowserAppContext : ApplicationContext
                 Application.Exit();
             }
         };
+    }
+
+    internal static BrowserWindow? FindDropTarget(BrowserWindow source, Point screenPt, out int insertIndex)
+    {
+        insertIndex = -1;
+        var candidates = new Dictionary<IntPtr, BrowserWindow>();
+        foreach (var form in activeWindows)
+        {
+            if (form is BrowserWindow bw && bw != source && !bw.IsDisposed && bw.IsHandleCreated
+                && bw.Visible && bw.WindowState != FormWindowState.Minimized)
+            {
+                candidates[bw.Handle] = bw;
+            }
+        }
+        if (candidates.Count == 0) return null;
+
+        for (var hwnd = GetTopWindow(IntPtr.Zero); hwnd != IntPtr.Zero; hwnd = GetWindow(hwnd, 2))
+        {
+            if (candidates.TryGetValue(hwnd, out var bw) && bw.TryGetTabDropSlot(screenPt, out insertIndex))
+            {
+                return bw;
+            }
+        }
+        return null;
     }
 }
 
@@ -58,7 +85,8 @@ sealed class BrowserView : WebView2
 
 sealed class BrowserTab
 {
-    public TabPage Page { get; } = new("Nova guia");
+    public BrowserWindow? Owner { get; set; }
+    public TabPage Page { get; set; } = new("Nova guia");
     public BrowserView? View { get; set; }
     public string? Url { get; set; }
     public string Title { get; set; } = "Nova guia";
@@ -75,8 +103,6 @@ sealed class BrowserTab
     public bool KeepAwake { get; set; }
     public int Downloads { get; set; }
     public List<CoreWebView2Frame> Frames { get; } = new();
-    public string? MediaScriptId { get; set; }
-    public bool MediaInstalled { get; set; }
 }
 
 sealed partial class BrowserWindow : Form
@@ -89,10 +115,16 @@ sealed partial class BrowserWindow : Form
     readonly System.Windows.Forms.Timer timer = new() { Interval = 15000 };
     readonly Button back = MakeButton("‹"), forward = MakeButton("›");
     readonly Button bookmarkButton = MakeButton("Favoritar"), downloadsButton = MakeButton("Downloads");
+    readonly ChromeButton securityBadge = new()
+    {
+        Dock = DockStyle.Left, Width = 28, Margin = Padding.Empty, Padding = Padding.Empty,
+        Tag = "surface", BackColor = Color.White, ForeColor = Color.FromArgb(92, 111, 132),
+        Kind = "search", AccessibleName = "Informações de segurança da conexão", TabStop = false
+    };
     readonly ToolTip chromeTips = new() { InitialDelay=400, ReshowDelay=100, AutoPopDelay=5000 };
-    readonly ToolStripMenuItem pin = new("Manter esta aba ativa") { CheckOnClick = true };
     CoreWebView2Environment? environment;
-    Task<CoreWebView2Environment>? environmentTask;
+    static Task<CoreWebView2Environment>? environmentTask;
+    Panel? titleBarPanel;
     string themeFile => AppPaths.ThemeFile;
     string themeMode = "system";
     bool darkMode;
@@ -100,8 +132,6 @@ sealed partial class BrowserWindow : Form
     bool deepEconomy;
     bool changingTabs;
     bool movingTabs;
-    bool pauseBackgroundMedia = false;
-    long mediaRevision;
     int blocked;
     string memory = "";
     long measuredBytes;
@@ -113,6 +143,7 @@ sealed partial class BrowserWindow : Form
     BrowserTab? previous;
     bool sweeping;
     bool closing;
+    bool closingAfterDock;
     bool economy = true;
     OutsidePanelClick? outsideDownloadClick;
     Icon? taskbarBigIcon;
@@ -120,7 +151,9 @@ sealed partial class BrowserWindow : Form
     bool? appliedTaskbarDark;
     BrowserTab? Current => tabs.SelectedTab is { } page && items.TryGetValue(page, out var tab) ? tab : null;
 
-    public BrowserWindow(string? initialUrl = null)
+    public BrowserWindow(string? initialUrl = null) : this(initialUrl, false, true) { }
+
+    internal BrowserWindow(string? initialUrl, bool skipInitialTab, bool checkUpdates)
     {
         LoadBrowsingPreferences();
         Text = "VOLT — Navegue sem peso";
@@ -159,9 +192,11 @@ sealed partial class BrowserWindow : Form
         favorite.Click+=(_,_)=>AddBookmark();
         downloads.Click+=(_,_)=>ToggleDownloadsDialog();
         toolbar.Controls.Add(back,0,0);toolbar.Controls.Add(forward,1,0);toolbar.Controls.Add(reload,2,0);toolbar.Controls.Add(home,3,0);
-        var addressPanel=new RoundedSurface {Dock=DockStyle.Fill,Padding=new(12,0,12,0),BackColor=Color.White,Tag="surface",Margin=new(4,1,6,1)};
+        var addressPanel=new RoundedSurface {Dock=DockStyle.Fill,Padding=new(8,0,12,0),BackColor=Color.White,Tag="surface",Margin=new(4,1,6,1)};
         address.Font=new("Segoe UI",10);var addressHost=new CenteredTextHost(address) {Dock=DockStyle.Fill,Tag="surface",BackColor=Color.White};
-        addressPanel.Controls.Add(addressHost);toolbar.Controls.Add(addressPanel,4,0);
+        securityBadge.Click+=(_,_)=>ShowSiteSecurityInfo();
+        chromeTips.SetToolTip(securityBadge,securityBadge.AccessibleName);
+        addressPanel.Controls.Add(addressHost);addressPanel.Controls.Add(securityBadge);toolbar.Controls.Add(addressPanel,4,0);
         toolbar.Controls.Add(pip,5,0);toolbar.Controls.Add(favorite,6,0);toolbar.Controls.Add(downloads,7,0);toolbar.Controls.Add(menu,8,0);
         tabs.TabPages.Add(plusTab);
         var tabHeader=new BrowserTabsHeader(tabs,plusTab) {Dock=DockStyle.Fill};
@@ -170,8 +205,11 @@ sealed partial class BrowserWindow : Form
         tabHeader.CloseGroupRequested+=CloseTabGroup;
         tabHeader.MoveGroupRequested+=MoveTabGroup;
         tabHeader.EmptyDragRequested+=doubleClick=>{if(doubleClick)ToggleMaximize();else DragWindow();};
-        tabHeader.DetachRequested+=DetachTab;
+        tabHeader.DetachRequested+=(page, screenPt)=>DetachTabLive(page, screenPt, 60f, startWindowDrag: false);
+        tabHeader.TearOffRequested+=(page, screenPt, grabOffset)=>DetachTabLive(page, screenPt, grabOffset, startWindowDrag: true);
+        tabHeader.DockRequested+=(target, slot)=>DockSingleTabInto(target, slot);
         var titleBar=new Panel {Dock=DockStyle.Top,Height=36,Tag="chrome"};
+        titleBarPanel=titleBar;
         var caption=new TableLayoutPanel {Dock=DockStyle.Right,Width=126,ColumnCount=3,RowCount=1,Tag="chrome",Margin=Padding.Empty};
         caption.RowStyles.Add(new(SizeType.Percent,100));
         foreach(int i in new[]{0,1,2}) caption.ColumnStyles.Add(new(SizeType.Percent,33.333f));
@@ -238,59 +276,9 @@ sealed partial class BrowserWindow : Form
         }
         darkMode = ResolveThemeDarkMode(themeMode);
         ApplySidebarLogo(darkMode);
-        var popup = new ContextMenuStrip();
-        var dark = new ToolStripMenuItem("Modo escuro") { Checked = darkMode, CheckOnClick = true };
-        dark.CheckedChanged += (_, _) =>
-        {
-            darkMode = dark.Checked;
-            using(var redraw=new ThemeRedraw(this)) BrowserTheme.Apply(this, darkMode);
-            addressSuggestions?.ApplyTheme(darkMode);
-            popup.Renderer = darkMode ? new ToolStripProfessionalRenderer(new DarkMenuColors()) : new ToolStripProfessionalRenderer();
-            popup.BackColor = darkMode ? BrowserTheme.Surface : SystemColors.Control;
-            popup.ForeColor = darkMode ? BrowserTheme.Text : SystemColors.ControlText;
-            // Shared profile: publish its color preference once, after native chrome is repainted.
-            BeginInvoke(new Action(() =>
-            {
-                if(closing) return;
-                var ready=items.Values.FirstOrDefault(t=>t.Ready);
-                if(ready is not null) SetWebTheme(ready.View!);
-                else if(whatsAppView?.CoreWebView2 is not null) SetWebTheme(whatsAppView);
-            }));
-            try { Directory.CreateDirectory(Path.GetDirectoryName(themeFile)!); File.WriteAllText(themeFile, darkMode ? "dark" : "light"); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            { MessageBox.Show(this, "O tema foi aplicado, mas não foi possível salvar a preferência.", "VOLT"); }
-        };
         BrowserTheme.Apply(this, darkMode);
-        if (darkMode) { popup.Renderer = new ToolStripProfessionalRenderer(new DarkMenuColors()); popup.BackColor = BrowserTheme.Surface; popup.ForeColor = BrowserTheme.Text; }
-        var saver = new ToolStripMenuItem("Modo de economia (suspender abas inativas)") { Checked = true, CheckOnClick = true };
-        saver.CheckedChanged += (_, _) => { economy = saver.Checked; if (!economy) foreach (var tab in items.Values) if (tab.Ready) tab.View!.CoreWebView2.Resume(); UpdateChrome(); };
-        pin.CheckedChanged += (_, _) => { if (Current is { } tab) tab.KeepAwake = pin.Checked; };
-        var mediaPolicy = new ToolStripMenuItem("Pausar mídia ao sair da aba") { Checked = true, CheckOnClick = true };
-        mediaPolicy.CheckedChanged += async (_, _) =>
-        {
-            pauseBackgroundMedia = mediaPolicy.Checked;
-            mediaPolicy.Enabled = false;
-            try
-            {
-                foreach (var tab in items.Values.ToArray())
-                    if (tab.Ready && tab.MediaInstalled && tab.View is { } web) await InstallMediaGuard(tab, web);
-            }
-            finally { if (!closing) mediaPolicy.Enabled = true; }
-        };
-        var blockers = new ToolStripMenuItem("Bloquear rastreadores conhecidos") { Checked = true, CheckOnClick = true };
-        blockers.CheckedChanged += (_, _) => { blockTrackers = blockers.Checked; UpdateChrome(); };
-        var deep = new ToolStripMenuItem("Economia forte: descartar após o prazo") { CheckOnClick = false };
-        deep.Click += (_, _) =>
-        {
-            if (!deepEconomy && MessageBox.Show(this,
-                "Ativar economia forte? Abas elegíveis serão descartadas depois do prazo configurado no menu, começando pelas menos recentes. A opção Nunca desativa o descarte por tempo. Elas recarregam ao voltar. Áudio, downloads e abas marcadas como ativas podem manter o total acima de 2. Histórico da aba, formulários, rolagem e posição de vídeo podem ser perdidos. Marque Manter esta aba ativa para editores, uploads, chamadas e mensagens importantes. A detecção dessas atividades não é completa. Áudio, downloads e carregamentos têm proteção.",
-                "Economia forte", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes) return;
-            deepEconomy = !deepEconomy; deep.Checked = deepEconomy; UpdateChrome();
-        };
-        var automatic = new ToolStripMenuItem("Liberar abas automaticamente acima de 1,2 GB") { Checked = true, CheckOnClick = true };
-        automatic.CheckedChanged += (_, _) => { automaticMemory = automatic.Checked; memoryPressure = false; };
         InitializeBookmarks();
-        BuildBrowserMenu(popup, menu, dark, saver, blockers, mediaPolicy, deep, automatic);
+        BuildBrowserMenu(menu);
         InitializeWindowPlacement();
         outsideDownloadClick = new OutsidePanelClick(this, pt =>
         {
@@ -311,7 +299,11 @@ sealed partial class BrowserWindow : Form
         timer.Tick += async (_, _) => { await SuspendTabs(false); await SweepWhatsApp(); UpdateChrome(); ReleaseMemoryPressure(); };
         Shown += async (_, _) =>
         {
-            if (initialUrl != null)
+            if (skipInitialTab)
+            {
+                UpdateChrome();
+            }
+            else if (initialUrl != null)
             {
                 await AddTab(initialUrl);
             }
@@ -328,37 +320,43 @@ sealed partial class BrowserWindow : Form
                 await AddTab();
             }
             timer.Start();
-            _ = Task.Run(async () =>
+            if (checkUpdates)
             {
-                try
+                _ = Task.Run(async () =>
                 {
-                    var info = await UpdateManager.CheckForUpdatesAsync();
-                    if (info.HasUpdate && !closing && IsHandleCreated)
+                    try
                     {
-                        BeginInvoke(new Action(() =>
+                        var info = await UpdateManager.CheckForUpdatesAsync();
+                        if (info.HasUpdate && !closing && IsHandleCreated)
                         {
-                            status.Text = $"🎉 Nova versão do VOLT disponível: v{info.LatestVersion} (atual: v{info.CurrentVersion})! Abra o menu para atualizar.";
-                        }));
+                            BeginInvoke(new Action(() =>
+                            {
+                                status.Text = $"🎉 Nova versão do VOLT disponível: v{info.LatestVersion} (atual: v{info.CurrentVersion})! Abra o menu para atualizar.";
+                            }));
+                        }
                     }
-                }
-                catch { }
-            });
+                    catch { }
+                });
+            }
         };
         FormClosing += (_, _) =>
         {
             closing = true;
-            if (browsing.RestoreTabsOnStartup)
+            if (!closingAfterDock)
             {
-                browsing.SavedSessionTabs = items.Values
-                    .Select(t => t.Url)
-                    .Where(u => !string.IsNullOrWhiteSpace(u) && ResourcePolicy.IsHttp(u))
-                    .ToList()!;
+                if (browsing.RestoreTabsOnStartup)
+                {
+                    browsing.SavedSessionTabs = items.Values
+                        .Select(t => t.Url)
+                        .Where(u => !string.IsNullOrWhiteSpace(u) && ResourcePolicy.IsHttp(u))
+                        .ToList()!;
+                }
+                else
+                {
+                    browsing.SavedSessionTabs.Clear();
+                }
+                SaveBrowsingPreferences();
             }
-            else
-            {
-                browsing.SavedSessionTabs.Clear();
-            }
-            SaveBrowsingPreferences();
             restoreRefresh.Cancel();
             addressSuggestions?.Dispose();
             modernToolsPopup?.Dispose();
@@ -372,7 +370,6 @@ sealed partial class BrowserWindow : Form
                 ClearFavicon(tab);
             }
             timer.Dispose();
-            popup.Dispose();
             chromeTips.Dispose();
             outsideDownloadClick?.Dispose();
         };
@@ -462,6 +459,67 @@ sealed partial class BrowserWindow : Form
         oldImg?.Dispose();
     }
 
+    static void HardenWebViewSettings(CoreWebView2Settings settings)
+    {
+        settings.AreDevToolsEnabled = false;
+        settings.AreHostObjectsAllowed = false;
+        settings.IsWebMessageEnabled = false;
+        settings.IsBuiltInErrorPageEnabled = true;
+    }
+
+    void UpdateSecurityBadge(string? url)
+    {
+        var kind = ResourcePolicy.ConnectionSecurity(url);
+        switch (kind)
+        {
+            case ConnectionSecurityKind.Https:
+                securityBadge.Kind = "lock";
+                securityBadge.AccentColor = darkMode ? Color.FromArgb(52, 211, 153) : Color.FromArgb(5, 150, 105);
+                securityBadge.AccessibleName = "Conexão segura (HTTPS)";
+                chromeTips.SetToolTip(securityBadge, "Conexão segura (HTTPS) — Clique para detalhes");
+                break;
+            case ConnectionSecurityKind.InsecureHttp:
+                securityBadge.Kind = "insecure";
+                securityBadge.AccentColor = darkMode ? Color.FromArgb(248, 113, 113) : Color.FromArgb(220, 38, 38);
+                securityBadge.AccessibleName = "Não seguro (HTTP)";
+                chromeTips.SetToolTip(securityBadge, "Não seguro (HTTP) — Conexão sem criptografia. Evite digitar senhas.");
+                break;
+            case ConnectionSecurityKind.LocalHttp:
+                securityBadge.Kind = "local";
+                securityBadge.AccentColor = null;
+                securityBadge.AccessibleName = "Conexão local (localhost)";
+                chromeTips.SetToolTip(securityBadge, "Conexão local (localhost)");
+                break;
+            default:
+                securityBadge.Kind = "search";
+                securityBadge.AccentColor = null;
+                securityBadge.AccessibleName = "Pesquisar ou digitar endereço";
+                chromeTips.SetToolTip(securityBadge, "Nova guia — Digite um endereço ou termo de busca");
+                break;
+        }
+        securityBadge.Invalidate();
+    }
+
+    void ShowSiteSecurityInfo()
+    {
+        string? url = Current?.Url;
+        var kind = ResourcePolicy.ConnectionSecurity(url);
+        string host = GetSiteKey(url) ?? "Nova guia";
+        string connSummary = kind switch
+        {
+            ConnectionSecurityKind.Https => "Conexão segura (HTTPS)\nOs dados enviados para este site são criptografados pelo motor WebView2/Chromium.",
+            ConnectionSecurityKind.InsecureHttp => "ATENÇÃO: Conexão não segura (HTTP)\nOs dados enviados para este site NÃO são criptografados. Evite digitar senhas, cartões ou informações pessoais.",
+            ConnectionSecurityKind.LocalHttp => "Conexão local (localhost)\nVocê está acessando um servidor rodando neste próprio computador.",
+            _ => "Página inicial nativa do VOLT (sem conexão externa ativa)."
+        };
+        string protectionSummary =
+            $"• Bloqueador de anúncios: {(browsing.BlockAds ? (GetSiteKey(url) is { } h && browsing.AdBlockWhitelist.Contains(h) ? "Pausado neste site" : "Ativo") : "Desativado")}\n" +
+            $"• Bloqueio de rastreadores: {(blockTrackers ? "Ativo" : "Desativado")}\n" +
+            $"• Bloqueios nesta sessão: {blocked}";
+        var icon = kind == ConnectionSecurityKind.InsecureHttp ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
+        MessageBox.Show(this, $"{host}\n\n{connSummary}\n\n{protectionSummary}", "Segurança da conexão — VOLT", MessageBoxButtons.OK, icon);
+    }
+
     void SetWebTheme(BrowserView view)
     {
         // Keep the CSS canvas background white so sites without an explicit body background
@@ -485,7 +543,7 @@ sealed partial class BrowserWindow : Form
         BrowserTab tab;
         using(var redraw=new ThemeRedraw(this))
         {
-            tab=new BrowserTab();tab.Page.Tag=tab;tab.Page.Bounds=tabs.DisplayRectangle;
+            tab=new BrowserTab { Owner = this };tab.Page.Tag=tab;tab.Page.Bounds=tabs.DisplayRectangle;
             tab.Page.BackColor=darkMode?BrowserTheme.Background:Color.FromArgb(240,243,248);
             items.Add(tab.Page,tab);
             // Build and theme the page before selecting it; the old frame covers native handle creation.
@@ -514,7 +572,7 @@ sealed partial class BrowserWindow : Form
     {
         var view = tab.View;
         tab.View = null; tab.Loading = false; tab.Downloads = 0;
-        tab.Frames.Clear(); tab.MediaScriptId = null; tab.MediaInstalled = false;
+        tab.Frames.Clear();
         if (view is not null) { tab.Page.Controls.Remove(view); view.Dispose(); }
     }
 
@@ -528,7 +586,7 @@ sealed partial class BrowserWindow : Form
     {
         // Repeated Home clicks keep the existing native controls and their layout.
         if (tab.View is null && tab.Page.Controls.OfType<HomePage>().Any()) return;
-        var homePage = new HomePage(input => { _ = NavigateTab(tab, ResourcePolicy.Address(input)); })
+        var homePage = new HomePage(input => { if ((tab.Owner ?? this) is { } owner) _ = owner.NavigateTab(tab, ResourcePolicy.Address(input)); })
         {
             Bounds = tab.Page.ClientRectangle,
             Visible = false
@@ -558,26 +616,190 @@ sealed partial class BrowserWindow : Form
         }
     }
 
-    void DetachTab(TabPage page, Point screenPt)
+    internal bool TryGetTabDropSlot(Point screenPt, out int insertIndex)
+    {
+        insertIndex = -1;
+        if (closing || browserTabHeader is null || titleBarPanel is null || !titleBarPanel.IsHandleCreated) return false;
+        var titleRect = titleBarPanel.RectangleToScreen(titleBarPanel.ClientRectangle);
+        float scale = DeviceDpi / 96f;
+        var dropZone = Rectangle.FromLTRB(
+            titleRect.Left - (int)(8 * scale),
+            titleRect.Top - (int)(12 * scale),
+            titleRect.Right + (int)(8 * scale),
+            titleRect.Bottom + (int)(26 * scale));
+        if (!dropZone.Contains(screenPt)) return false;
+        insertIndex = browserTabHeader.GetInsertSlotForScreenPoint(screenPt);
+        return true;
+    }
+
+    bool ExtractTab(BrowserTab tab, out bool shouldCloseWindow)
+    {
+        shouldCloseWindow = false;
+        if (closing || !items.ContainsKey(tab.Page)) return false;
+
+        var oldPage = tab.Page;
+        var order = tabs.TabPages.Cast<TabPage>().Where(items.ContainsKey).ToList();
+        var next = TabCloseSelection.Next(order, new[] { oldPage }, tabs.SelectedTab);
+
+        if (tab.View is { } view && oldPage.Controls.Contains(view))
+        {
+            oldPage.Controls.Remove(view);
+        }
+
+        if (next is null)
+        {
+            items.Remove(oldPage);
+            changingTabs = true;
+            movingTabs = true;
+            try { tabs.TabPages.Remove(oldPage); }
+            finally { movingTabs = false; changingTabs = false; }
+            oldPage.Dispose();
+            shouldCloseWindow = true;
+            return true;
+        }
+
+        using (var redraw = new ThemeRedraw(this))
+        {
+            changingTabs = true;
+            movingTabs = true;
+            tabs.SuspendLayout();
+            try
+            {
+                tabs.SelectedTab = next;
+                items.Remove(oldPage);
+                tabs.TabPages.Remove(oldPage);
+                oldPage.Dispose();
+            }
+            finally { movingTabs = false; changingTabs = false; tabs.ResumeLayout(true); }
+            SelectTab();
+            ResumePriorityTabs();
+        }
+        return true;
+    }
+
+    internal void AttachTransferredTab(BrowserTab tab, int insertIndex = -1)
+    {
+        if (closing) return;
+
+        string title = string.IsNullOrWhiteSpace(tab.Title) ? "Nova guia" : tab.Title;
+        var newPage = new TabPage(title.Length > 24 ? title[..24] + "…" : title)
+        {
+            Tag = tab,
+            ToolTipText = title,
+            Bounds = tabs.DisplayRectangle,
+            BackColor = darkMode ? BrowserTheme.Background : Color.FromArgb(240, 243, 248)
+        };
+
+        tab.Page = newPage;
+        tab.Owner = this;
+
+        int slot = insertIndex < 0 ? items.Count : Math.Clamp(insertIndex, 0, items.Count);
+        using (var redraw = new ThemeRedraw(this))
+        {
+            items[newPage] = tab;
+
+            changingTabs = true;
+            movingTabs = true;
+            tabs.SuspendLayout();
+            try
+            {
+                tabs.TabPages.Insert(slot, newPage);
+                tabs.SelectedTab = newPage;
+            }
+            finally { movingTabs = false; changingTabs = false; tabs.ResumeLayout(true); }
+
+            if (tab.View is { } view)
+            {
+                view.Dock = DockStyle.Fill;
+                newPage.Controls.Add(view);
+                if (tab.Ready)
+                {
+                    SetWebTheme(view);
+                    ApplySavedZoom(tab, view);
+                }
+            }
+            else if (!tab.Unloaded)
+            {
+                ShowHome(tab);
+            }
+
+            SelectTab();
+            ResumePriorityTabs();
+        }
+
+        if (tab.View is { } attachedView)
+        {
+            attachedView.SetPageVisible(true, force: true);
+        }
+        browserTabHeader?.Invalidate();
+        UpdateChrome();
+    }
+
+    void DetachTabLive(TabPage page, Point screenPt, float grabOffsetX, bool startWindowDrag)
     {
         if (closing || !items.TryGetValue(page, out var tab)) return;
         if (items.Count <= 1)
         {
-            status.Text = "Esta é a única aba desta janela e não pode ser separada.";
+            status.Text = "Arraste a aba para outra janela do VOLT para encaixá-la.";
             return;
         }
 
-        string? url = tab.Url;
-        CloseTab(tab);
+        var targetSize = WindowState == FormWindowState.Maximized
+            && RestoreBounds.Width >= MinimumSize.Width && RestoreBounds.Height >= MinimumSize.Height
+            ? RestoreBounds.Size
+            : Size;
 
-        var newWindow = new BrowserWindow(url);
-        newWindow.StartPosition = FormStartPosition.Manual;
+        if (!ExtractTab(tab, out _)) return;
+
+        float scale = DeviceDpi / 96f;
+        int tabOffsetLeft = (browserTabHeader?.Left ?? 0) + (int)Math.Ceiling(8 * scale);
+        int grabX = tabOffsetLeft + (int)Math.Clamp(grabOffsetX, 24 * scale, 170 * scale);
+        int grabY = (int)Math.Ceiling(18 * scale);
+
+        var newWindow = new BrowserWindow(initialUrl: null, skipInitialTab: true, checkUpdates: false)
+        {
+            StartPosition = FormStartPosition.Manual,
+            Size = targetSize
+        };
+
         var workingArea = Screen.FromPoint(screenPt).WorkingArea;
-        int targetX = Math.Clamp(screenPt.X - 100, workingArea.Left, Math.Max(workingArea.Left, workingArea.Right - 800));
-        int targetY = Math.Clamp(screenPt.Y - 20, workingArea.Top, Math.Max(workingArea.Top, workingArea.Bottom - 600));
+        int targetX = startWindowDrag
+            ? screenPt.X - grabX
+            : Math.Clamp(screenPt.X - grabX, workingArea.Left, Math.Max(workingArea.Left, workingArea.Right - Math.Min(targetSize.Width, workingArea.Width)));
+        int targetY = startWindowDrag
+            ? screenPt.Y - grabY
+            : Math.Clamp(screenPt.Y - grabY, workingArea.Top, Math.Max(workingArea.Top, workingArea.Bottom - Math.Min(targetSize.Height, workingArea.Height)));
         newWindow.Location = new Point(targetX, targetY);
+
         BrowserAppContext.TrackWindow(newWindow);
         newWindow.Show();
+        newWindow.AttachTransferredTab(tab, 0);
+
+        if (startWindowDrag)
+        {
+            newWindow.Activate();
+            newWindow.browserTabHeader?.BeginLiveWindowDrag(tab.Page, new Point(grabX, grabY));
+        }
+    }
+
+    internal void DockSingleTabInto(BrowserWindow target, int insertIndex)
+    {
+        if (closing || target.closing || target == this || target.IsDisposed) return;
+        if (items.Count != 1) return;
+
+        var tab = items.Values.First();
+        if (!ExtractTab(tab, out bool shouldClose)) return;
+
+        Opacity = 1.0;
+        target.AttachTransferredTab(tab, insertIndex);
+        target.BringToFront();
+        target.Activate();
+
+        if (shouldClose)
+        {
+            closingAfterDock = true;
+            Close();
+        }
     }
 
     async Task TogglePictureInPicture()
@@ -660,29 +882,32 @@ sealed partial class BrowserWindow : Form
             var profile = AppPaths.ProfileDirectory;
             environmentTask ??= CoreWebView2Environment.CreateAsync(null, profile);
             var env = await environmentTask;
-            if (closing || tab.View != view) return;
-            environment = env;
+            var currentOwner = tab.Owner;
+            if (currentOwner is null || currentOwner.closing || tab.View != view) return;
+            currentOwner.environment = env;
             await view.EnsureCoreWebView2Async(env);
-            if (tab.View == view && !closing) SetWebTheme(view);
-            if (closing || tab.View != view) return;
-            view.SetPageVisible(tab == Current, true);
+            currentOwner = tab.Owner;
+            if (currentOwner is null || currentOwner.closing || tab.View != view) return;
+            currentOwner.SetWebTheme(view);
+            view.SetPageVisible(tab == currentOwner.Current, true);
             var core = view.CoreWebView2;
-            core.Settings.AreDevToolsEnabled = false;
+            HardenWebViewSettings(core.Settings);
             core.Settings.IsStatusBarEnabled = true;
             core.ContextMenuRequested += (_, ce) =>
             {
                 var pipItem = env.CreateContextMenuItem("Picture-in-Picture (Janela flutuante)", null, CoreWebView2ContextMenuItemKind.Command);
-                pipItem.CustomItemSelected += (_, _) => _ = TogglePictureInPicture();
+                pipItem.CustomItemSelected += (_, _) => { if (tab.Owner is { } owner && !owner.closing) _ = owner.TogglePictureInPicture(); };
                 ce.MenuItems.Add(pipItem);
             };
             view.ZoomFactorChanged += (_, _) =>
             {
-                if (closing || tab.View != view) return;
-                SaveSiteZoom(tab.Url, view.ZoomFactor);
-                if (Current == tab && GetSiteKey(tab.Url) is { } siteHost)
+                var owner = tab.Owner;
+                if (owner is null || owner.closing || tab.View != view) return;
+                owner.SaveSiteZoom(tab.Url, view.ZoomFactor);
+                if (owner.Current == tab && GetSiteKey(tab.Url) is { } siteHost)
                 {
                     int pct = (int)Math.Round(view.ZoomFactor * 100);
-                    status.Text = $"Zoom ({siteHost}): {pct}%";
+                    owner.status.Text = $"Zoom ({siteHost}): {pct}%";
                 }
             };
             // Só intercepta domínios da lista, sem trazer todo o tráfego para a UI.
@@ -692,10 +917,11 @@ sealed partial class BrowserWindow : Form
                         core.AddWebResourceRequestedFilter(scheme + "://" + host + "/*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
             core.WebResourceRequested += (_, e) =>
             {
-                if (e.ResourceContext == CoreWebView2WebResourceContext.Document) return;
-                bool sitePaused = IsAdBlockPausedFor(tab.Url ?? core.Source);
-                bool isAd = browsing.BlockAds && !sitePaused && AdBlocker.IsAdDomain(e.Request.Uri);
-                bool isTracker = blockTrackers && ResourcePolicy.IsTracker(e.Request.Uri);
+                var owner = tab.Owner;
+                if (owner is null || e.ResourceContext == CoreWebView2WebResourceContext.Document) return;
+                bool sitePaused = owner.IsAdBlockPausedFor(tab.Url ?? core.Source);
+                bool isAd = owner.browsing.BlockAds && !sitePaused && AdBlocker.IsAdDomain(e.Request.Uri);
+                bool isTracker = owner.blockTrackers && ResourcePolicy.IsTracker(e.Request.Uri);
                 if (!isAd && !isTracker) return;
 
                 if (e.ResourceContext == CoreWebView2WebResourceContext.Script)
@@ -706,56 +932,58 @@ sealed partial class BrowserWindow : Form
                 {
                     e.Response = env.CreateWebResourceResponse(null, 204, "No Content", "Cache-Control: no-store");
                 }
-                blocked++;
+                owner.blocked++;
             };
             core.NavigationStarting += (_, e) =>
             {
                 if (!ResourcePolicy.IsHttp(e.Uri) && e.Uri != "about:blank") { e.Cancel = true; tab.Loading = false; return; }
-                ClearFavicon(tab);
+                tab.Owner?.ClearFavicon(tab);
                 tab.Loading = true; tab.DocumentReady = false; tab.LoadStarted = DateTime.UtcNow;
             };
             core.FrameCreated += (_, e) =>
             {
                 var frame = e.Frame; tab.Frames.Add(frame);
                 frame.Destroyed += (_, _) => tab.Frames.Remove(frame);
-                frame.DOMContentLoaded += (_, _) => { _ = ApplyMediaGuard(tab); };
-            };
-            core.IsDocumentPlayingAudioChanged += (_, _) =>
-            {
-                if (pauseBackgroundMedia && tab != Current) _ = ApplyMediaGuard(tab);
             };
             core.DOMContentLoaded += (_, _) =>
             {
+                var owner = tab.Owner;
+                if (owner is null || owner.closing) return;
                 tab.DocumentReady = true;
-                _ = ApplyMediaGuard(tab);
-                _ = UpdateFavicon(tab, view);
-                if (browsing.BlockAds && !IsAdBlockPausedFor(tab.Url ?? core.Source))
+                _ = owner.UpdateFavicon(tab, view);
+                if (owner.browsing.BlockAds && !owner.IsAdBlockPausedFor(tab.Url ?? core.Source))
                 {
-                    string adScript = AdBlocker.BuildPageScript(true, browsing.IgnoreAdblockWarnings);
+                    string adScript = AdBlocker.BuildPageScript(true, owner.browsing.IgnoreAdblockWarnings);
                     if (!string.IsNullOrEmpty(adScript)) _ = core.ExecuteScriptAsync(adScript);
                 }
             };
             core.NavigationCompleted += (_, e) =>
             {
-                tab.Loading = false; _ = ApplyMediaGuard(tab);
-                if(!closing && tab.View==view && e.IsSuccess)
+                var owner = tab.Owner;
+                tab.Loading = false;
+                if (owner is null || owner.closing) return;
+                if (tab.View == view && e.IsSuccess)
                 {
-                    RememberAddress(core.Source, core.DocumentTitle);
-                    ApplySavedZoom(tab, view);
-                    _ = UpdateFavicon(tab, view);
+                    owner.RememberAddress(core.Source, core.DocumentTitle);
+                    owner.ApplySavedZoom(tab, view);
+                    _ = owner.UpdateFavicon(tab, view);
                 }
-                if (Current == tab && !e.IsSuccess) status.Text = "Não foi possível carregar a página: " + e.WebErrorStatus;
+                if (owner.Current == tab && !e.IsSuccess) owner.status.Text = "Não foi possível carregar a página: " + e.WebErrorStatus;
             };
-            core.FaviconChanged += async (_, _) => await UpdateFavicon(tab,view);
-            core.SourceChanged += (_, _) => { if (ResourcePolicy.IsHttp(core.Source)) tab.Url = core.Source; if (Current == tab) UpdateChrome(); };
-            core.HistoryChanged += (_, _) => { if (Current == tab) UpdateChrome(); };
+            core.FaviconChanged += async (_, _) => { if (tab.Owner is { } owner) await owner.UpdateFavicon(tab, view); };
+            core.SourceChanged += (_, _) =>
+            {
+                if (ResourcePolicy.IsHttp(core.Source)) tab.Url = core.Source;
+                if (tab.Owner is { } owner && owner.Current == tab) owner.UpdateChrome();
+            };
+            core.HistoryChanged += (_, _) => { if (tab.Owner is { } owner && owner.Current == tab) owner.UpdateChrome(); };
             core.DocumentTitleChanged += (_, _) =>
             {
                 tab.Title = core.DocumentTitle;
                 tab.Page.Text = tab.Title.Length > 24 ? tab.Title[..24] + "…" : tab.Title;
                 tab.Page.ToolTipText = tab.Title;
             };
-            core.NewWindowRequested += async (_, e) => { e.Handled = true; if (ResourcePolicy.IsHttp(e.Uri)) await AddTab(e.Uri); };
+            core.NewWindowRequested += async (_, e) => { e.Handled = true; if (ResourcePolicy.IsHttp(e.Uri) && tab.Owner is { } owner) await owner.AddTab(e.Uri); };
             core.DownloadStarting += (_, e) =>
             {
                 tab.Loading = false; tab.Downloads++; core.Resume();
@@ -768,27 +996,29 @@ sealed partial class BrowserWindow : Form
             };
             core.IsDefaultDownloadDialogOpenChanged += (_, _) =>
             {
-                if (closing || tab.View != view) return;
-                if (core.IsDefaultDownloadDialogOpen) outsideDownloadClick?.Start();
-                else outsideDownloadClick?.Stop();
+                var owner = tab.Owner;
+                if (owner is null || owner.closing || tab.View != view) return;
+                if (core.IsDefaultDownloadDialogOpen) owner.outsideDownloadClick?.Start();
+                else owner.outsideDownloadClick?.Stop();
             };
-            core.ProcessFailed += (_, _) => { if (!closing) status.Text = "Uma página parou de responder. Recarregue a aba."; };
-            await InstallMediaGuard(tab, view);
-            if (closing || tab.View != view) return;
-            ApplySavedZoom(tab, view);
+            core.ProcessFailed += (_, _) => { if (tab.Owner is { } owner && !owner.closing) owner.status.Text = "Uma página parou de responder. Recarregue a aba."; };
+            var finalOwner = tab.Owner;
+            if (finalOwner is null || finalOwner.closing || tab.View != view) return;
+            finalOwner.ApplySavedZoom(tab, view);
             core.Navigate(tab.Url!);
-            UpdateChrome();
+            finalOwner.UpdateChrome();
         }
         catch (Exception ex)
         {
             if (environmentTask?.IsFaulted == true) environmentTask = null;
-            if (!closing && tab.View == view && items.ContainsKey(tab.Page))
+            var failOwner = tab.Owner;
+            if (failOwner is not null && !failOwner.closing && tab.View == view && failOwner.items.ContainsKey(tab.Page))
             {
-                DisposeView(tab); tab.Unloaded = true; tab.Page.Text = "Reabrir aba";
+                failOwner.DisposeView(tab); tab.Unloaded = true; tab.Page.Text = "Reabrir aba";
                 var retry = new Button { Text = "Tentar abrir novamente", Dock = DockStyle.Top, Height = 50 };
-                retry.Click += async (_, _) => { if (tab.Url is { } target) await NavigateTab(tab, target); };
+                retry.Click += async (_, _) => { if (tab.Url is { } target && tab.Owner is { } o) await o.NavigateTab(tab, target); };
                 tab.Page.Controls.Add(retry);
-                MessageBox.Show(this, "Não foi possível iniciar a página. Verifique o WebView2 Runtime.\n\n" + ex.Message, "VOLT");
+                MessageBox.Show(failOwner, "Não foi possível iniciar a página. Verifique o WebView2 Runtime.\n\n" + ex.Message, "VOLT");
             }
         }
     }
@@ -837,50 +1067,7 @@ sealed partial class BrowserWindow : Form
             if (tab.Ready) { tab.View!.CoreWebView2.Resume(); tab.SleepResult = "Em uso"; ApplySavedZoom(tab, tab.View!); }
             else if (tab.Unloaded && tab.Url is { } url) _ = NavigateTab(tab, url);
         }
-        if (oldTab is not null && oldTab != Current && oldTab.Ready) _ = ApplyMediaGuard(oldTab);
-        if (Current?.Ready == true) _ = ApplyMediaGuard(Current);
         UpdateChrome();
-    }
-
-    async Task InstallMediaGuard(BrowserTab tab, BrowserView view)
-    {
-        if (!pauseBackgroundMedia) return;
-        try
-        {
-            bool enabled;
-            do
-            {
-                enabled = pauseBackgroundMedia;
-                if (tab.MediaScriptId is { } old) view.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(old);
-                string id = await view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(MediaGuard.Script(enabled, tab != Current, 0));
-                if (closing || tab.View != view) return;
-                tab.MediaScriptId = id;
-            } while (enabled != pauseBackgroundMedia);
-            tab.MediaInstalled = true;
-            await ApplyMediaGuard(tab);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
-        { if (!closing) tab.SleepResult = "Não foi possível configurar a pausa de mídia"; }
-    }
-
-    async Task ApplyMediaGuard(BrowserTab tab)
-    {
-        if (!pauseBackgroundMedia || closing || !tab.Ready || tab.View is not { } view) return;
-        string script = MediaGuard.Update(pauseBackgroundMedia, tab != Current, ++mediaRevision);
-        // Uma página suspensa já não reproduz. Não acordá-la só para atualizar a política.
-        try
-        {
-            if (view.CoreWebView2.IsSuspended) return;
-            await view.CoreWebView2.ExecuteScriptAsync(script);
-            if (closing || tab.View != view) return;
-            foreach (var frame in tab.Frames.ToArray())
-            {
-                if (closing || tab.View != view) return;
-                try { await frame.ExecuteScriptAsync(script); }
-                catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
-            }
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
     }
 
     void MoveTab(TabPage page, int slot)
@@ -1113,6 +1300,7 @@ sealed partial class BrowserWindow : Form
         var tab = Current;
         // O timer não deve sobrescrever o endereço enquanto o usuário digita.
         if (!address.Focused) address.Text = tab?.Url ?? "";
+        UpdateSecurityBadge(tab?.Url);
         address.PlaceholderText = "Busque o que quiser sem peso, ou digite a sua URL";
         bookmarkButton.Enabled = tab?.Url is { } bookmarkUrl && ResourcePolicy.IsHttp(bookmarkUrl);
         downloadsButton.Enabled = tab?.Ready == true;

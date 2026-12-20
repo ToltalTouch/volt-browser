@@ -117,9 +117,14 @@ sealed partial class BrowserWindow
     }
     void DisplaysChanged(object? sender,EventArgs e)
     {if(!closing && IsHandleCreated)try{BeginInvoke(new Action(RecoverWindowPlacement));}catch(InvalidOperationException){}}
+    internal void SetExternalDropPreview(int slot)
+    {
+        if (slot < 0) browserTabHeader?.ClearExternalDropSlot();
+        else browserTabHeader?.SetExternalDropSlot(slot);
+    }
     void RecoverWindowPlacement()
     {
-        if(closing || WindowState==FormWindowState.Minimized)return;
+        if(closing || WindowState==FormWindowState.Minimized || browserTabHeader?.IsWindowDragging==true)return;
         var screens=Screen.AllScreens;var preferred=Screen.FromPoint(Cursor.Position).WorkingArea;
         // A maximized native frame may extend past the screen at high DPI. Test
         // the visible client area so a valid maximized window is not "recovered".

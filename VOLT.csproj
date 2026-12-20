@@ -15,7 +15,6 @@
     <Compile Remove="tests/**/*.cs" />
     <EmbeddedResource Include="Assets/Volt.ico" LogicalName="Volt.AppIcon" />
     <EmbeddedResource Include="Assets/Volt_dark.ico" LogicalName="Volt.AppIconDark" />
-    <EmbeddedResource Include="Media/MediaGuard.js" LogicalName="Volt.MediaGuard.js" />
   </ItemGroup>
   <Target Name="RemoveUnusedWpfReference" BeforeTargets="ResolveAssemblyReferences">
     <ItemGroup>

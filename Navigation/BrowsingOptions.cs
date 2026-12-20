@@ -233,15 +233,7 @@ sealed partial class BrowserWindow
             : "Modo de economia configurado para todas as abas elegíveis.";
     }
 
-    void BuildBrowserMenu(
-        ContextMenuStrip popup,
-        Button menuButton,
-        ToolStripMenuItem dark,
-        ToolStripMenuItem saver,
-        ToolStripMenuItem blockers,
-        ToolStripMenuItem mediaPolicy,
-        ToolStripMenuItem deep,
-        ToolStripMenuItem automatic)
+    void BuildBrowserMenu(Button menuButton)
     {
         address.AutoCompleteMode = AutoCompleteMode.None;
         address.AutoCompleteSource = AutoCompleteSource.None;

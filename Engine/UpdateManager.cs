@@ -1,5 +1,6 @@
 using System.Diagnostics;
-using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Volt;
@@ -14,14 +15,23 @@ sealed class UpdateInfo
     public string ReleaseUrl { get; set; } = "";
     public string? DownloadUrl { get; set; }
     public string? AssetName { get; set; }
+    public string? ExpectedSha256 { get; set; }
 }
 
 static class UpdateManager
 {
+    public const string OfficialRepository = "ToltalTouch/volt-browser";
+
     public static readonly string[] Repositories =
     [
-        "ToltalTouch/volt-browser",
-        "ithiagops/volt-browser"
+        OfficialRepository
+    ];
+
+    static readonly string[] TrustedAssetHosts =
+    [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
     ];
 
     public static Version CurrentVersion
@@ -34,6 +44,59 @@ static class UpdateManager
     }
 
     public static string CurrentVersionString => $"{CurrentVersion.Major}.{CurrentVersion.Minor}.{CurrentVersion.Build}";
+
+    public static bool IsTrustedDownloadUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return false;
+        if (!uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!TrustedAssetHosts.Any(h => uri.Host.Equals(h, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        if (uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+        {
+            return uri.AbsolutePath.StartsWith($"/{OfficialRepository}/releases/download/", StringComparison.OrdinalIgnoreCase);
+        }
+        return true;
+    }
+
+    public static bool TryParseSha256(string? raw, out string hex)
+    {
+        hex = "";
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string trimmed = raw.Trim();
+        if (trimmed.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[7..].Trim();
+        if (trimmed.Length != 64) return false;
+        foreach (char c in trimmed)
+        {
+            bool isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!isHex) return false;
+        }
+        hex = trimmed.ToLowerInvariant();
+        return true;
+    }
+
+    public static string? ExtractSha256FromChecksums(string checksumContent, string assetName)
+    {
+        if (string.IsNullOrWhiteSpace(checksumContent) || string.IsNullOrWhiteSpace(assetName)) return null;
+        string targetFile = Path.GetFileName(assetName);
+        foreach (string rawLine in checksumContent.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            var parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 1 && TryParseSha256(parts[0], out string singleHex))
+                return singleHex;
+            if (parts.Length >= 2 && TryParseSha256(parts[0], out string hex))
+            {
+                string candidate = Path.GetFileName(parts[^1].TrimStart('*'));
+                if (candidate.Equals(targetFile, StringComparison.OrdinalIgnoreCase))
+                    return hex;
+            }
+        }
+        return null;
+    }
 
     public static async Task<UpdateInfo> CheckForUpdatesAsync()
     {
@@ -77,38 +140,60 @@ static class UpdateManager
                 info.LatestVersion = cleanTag;
                 info.Title = root.TryGetProperty("name", out var n) ? (n.GetString() ?? tag) : tag;
                 info.ReleaseNotes = root.TryGetProperty("body", out var bodyElem) ? (bodyElem.GetString() ?? "") : "";
-                info.ReleaseUrl = root.TryGetProperty("html_url", out var u) ? (u.GetString() ?? "") : $"https://github.com/{repo}/releases/tag/{tag}";
+                info.ReleaseUrl = $"https://github.com/{repo}/releases/tag/{Uri.EscapeDataString(tag)}";
 
                 if (latestVer > CurrentVersion)
                 {
                     info.HasUpdate = true;
                 }
 
-                // Procurar arquivo executável ou instalador nos assets
+                string? checksumAssetUrl = null;
                 if (root.TryGetProperty("assets", out var assetsElem) && assetsElem.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var asset in assetsElem.EnumerateArray())
                     {
-                        string name = asset.TryGetProperty("name", out var an) ? (an.GetString() ?? "") : "";
+                        string rawName = asset.TryGetProperty("name", out var an) ? (an.GetString() ?? "") : "";
+                        string safeName = Path.GetFileName(rawName);
                         string dUrl = asset.TryGetProperty("browser_download_url", out var ad) ? (ad.GetString() ?? "") : "";
 
-                        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(dUrl)) continue;
+                        if (string.IsNullOrEmpty(safeName) || !IsTrustedDownloadUrl(dUrl)) continue;
 
-                        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
-                            name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                        if (info.DownloadUrl is null &&
+                            (safeName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                             safeName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
                         {
                             info.DownloadUrl = dUrl;
-                            info.AssetName = name;
-                            break;
+                            info.AssetName = safeName;
+                            if (asset.TryGetProperty("digest", out var digestElem) &&
+                                TryParseSha256(digestElem.GetString(), out string digestHex))
+                            {
+                                info.ExpectedSha256 = digestHex;
+                            }
+                        }
+                        else if (safeName.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase) ||
+                                 safeName.Equals("SHA256SUMS", StringComparison.OrdinalIgnoreCase) ||
+                                 safeName.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase))
+                        {
+                            checksumAssetUrl ??= dUrl;
                         }
                     }
+                }
+
+                if (info.DownloadUrl is not null && info.ExpectedSha256 is null && info.AssetName is not null && checksumAssetUrl is not null)
+                {
+                    try
+                    {
+                        string checksums = await client.GetStringAsync(checksumAssetUrl);
+                        info.ExpectedSha256 = ExtractSha256FromChecksums(checksums, info.AssetName);
+                    }
+                    catch { }
                 }
 
                 return info;
             }
             catch
             {
-                // Tenta próximo repositório em caso de erro de rede ou rate-limit
+                // Ignora falha de rede ou rate-limit
             }
         }
 
@@ -117,55 +202,84 @@ static class UpdateManager
 
     public static async Task<string> DownloadUpdateAsync(UpdateInfo info, IProgress<int>? progress = null)
     {
-        if (string.IsNullOrEmpty(info.DownloadUrl))
+        if (!IsTrustedDownloadUrl(info.DownloadUrl))
         {
-            throw new InvalidOperationException("Nenhum link de download disponível para esta release.");
+            throw new InvalidOperationException("Link de download inválido ou de origem não confiável.");
+        }
+        if (!TryParseSha256(info.ExpectedSha256, out string expectedHex))
+        {
+            throw new CryptographicException("A release não fornece hash SHA-256 para verificação de integridade.");
         }
 
-        string tempFolder = Path.Combine(Path.GetTempPath(), "VOLT_Update");
-        Directory.CreateDirectory(tempFolder);
+        string updatesFolder = Path.Combine(AppPaths.RootDataDirectory, "Updates");
+        Directory.CreateDirectory(updatesFolder);
 
-        string fileName = info.AssetName ?? "VOLT-Update.exe";
-        string targetFile = Path.Combine(tempFolder, fileName);
+        string safeName = Path.GetFileName(string.IsNullOrWhiteSpace(info.AssetName) ? "VOLT-Update.exe" : info.AssetName);
+        if (string.IsNullOrWhiteSpace(safeName)) safeName = "VOLT-Update.exe";
+        string targetFile = Path.Combine(updatesFolder, safeName);
+        string tempFile = targetFile + "." + Guid.NewGuid().ToString("N") + ".part";
 
         using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd($"VOLT-Browser/{CurrentVersionString} (Windows)");
 
-        using var response = await client.GetAsync(info.DownloadUrl, HttpCompletionOption.ResponseHeadersRead);
-        response.EnsureSuccessStatusCode();
-
-        long? totalBytes = response.Content.Headers.ContentLength;
-        using var stream = await response.Content.ReadAsStreamAsync();
-        using var fileStream = new FileStream(targetFile, FileMode.Create, FileAccess.Write, FileShare.None);
-
-        var buffer = new byte[81920];
-        long totalRead = 0;
-        int read;
-
-        while ((read = await stream.ReadAsync(buffer)) > 0)
+        try
         {
-            await fileStream.WriteAsync(buffer.AsMemory(0, read));
-            totalRead += read;
-            if (totalBytes.HasValue && totalBytes.Value > 0)
+            using var response = await client.GetAsync(info.DownloadUrl!, HttpCompletionOption.ResponseHeadersRead);
+            response.EnsureSuccessStatusCode();
+            if (response.RequestMessage?.RequestUri is { } finalUri && !IsTrustedDownloadUrl(finalUri.AbsoluteUri))
             {
-                int percent = (int)(totalRead * 100 / totalBytes.Value);
-                progress?.Report(percent);
+                throw new InvalidOperationException("Redirecionamento para host não confiável bloqueado.");
             }
-        }
 
-        return targetFile;
+            long? totalBytes = response.Content.Headers.ContentLength;
+            using var stream = await response.Content.ReadAsStreamAsync();
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using (var fileStream = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                var buffer = new byte[81920];
+                long totalRead = 0;
+                int read;
+
+                while ((read = await stream.ReadAsync(buffer)) > 0)
+                {
+                    hasher.AppendData(buffer, 0, read);
+                    await fileStream.WriteAsync(buffer.AsMemory(0, read));
+                    totalRead += read;
+                    if (totalBytes.HasValue && totalBytes.Value > 0)
+                    {
+                        int percent = (int)(totalRead * 100 / totalBytes.Value);
+                        progress?.Report(percent);
+                    }
+                }
+            }
+
+            byte[] actualBytes = hasher.GetHashAndReset();
+            byte[] expectedBytes = Convert.FromHexString(expectedHex);
+            if (!CryptographicOperations.FixedTimeEquals(actualBytes, expectedBytes))
+            {
+                throw new CryptographicException("Falha na verificação de integridade (SHA-256) do arquivo baixado.");
+            }
+
+            File.Move(tempFile, targetFile, overwrite: true);
+            return targetFile;
+        }
+        catch
+        {
+            try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+            throw;
+        }
     }
 
     public static void ApplyUpdateAndRestart(string downloadedFilePath)
     {
+        if (!File.Exists(downloadedFilePath))
+            throw new FileNotFoundException("Arquivo de atualização não encontrado.", downloadedFilePath);
+
         string currentExe = Process.GetCurrentProcess().MainModule?.FileName ?? Environment.ProcessPath ?? "";
-        string currentDir = AppContext.BaseDirectory;
-        bool isPortable = AppPaths.RootDataDirectory.StartsWith(currentDir, StringComparison.OrdinalIgnoreCase);
 
         if (downloadedFilePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
-            downloadedFilePath.Contains("Setup", StringComparison.OrdinalIgnoreCase))
+            Path.GetFileName(downloadedFilePath).Contains("Setup", StringComparison.OrdinalIgnoreCase))
         {
-            // É um instalador NSIS
             Process.Start(new ProcessStartInfo
             {
                 FileName = downloadedFilePath,
@@ -175,34 +289,37 @@ static class UpdateManager
             return;
         }
 
-        if (downloadedFilePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        if (downloadedFilePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(currentExe))
         {
-            // Executável direto: cria um script batch para substituir e reiniciar após o fechamento
-            string scriptPath = Path.Combine(Path.GetTempPath(), "volt_updater.bat");
-            string script = $@"@echo off
-timeout /t 1 /nobreak > nul
-:retry
-copy /y ""{downloadedFilePath}"" ""{currentExe}"" > nul
-if errorlevel 1 (
-    timeout /t 1 /nobreak > nul
-    goto retry
-)
-start """" ""{currentExe}""
-del ""{downloadedFilePath}"" > nul
-del ""%~f0"" > nul
-";
-            File.WriteAllText(scriptPath, script);
-            Process.Start(new ProcessStartInfo
+            // Passa os caminhos por variáveis de ambiente (sem interpolação em script), evitando injeção de comando.
+            const string psScript =
+                "$src=$env:VOLT_UPDATE_SRC; $dst=$env:VOLT_UPDATE_DST; " +
+                "for($i=0; $i -lt 30; $i++){ Start-Sleep -Milliseconds 500; " +
+                "try { Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop; break } catch {} }; " +
+                "Start-Process -FilePath $dst; " +
+                "Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue";
+
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(psScript));
+            var psi = new ProcessStartInfo
             {
-                FileName = scriptPath,
+                FileName = "powershell.exe",
                 CreateNoWindow = true,
                 UseShellExecute = false
-            });
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-WindowStyle");
+            psi.ArgumentList.Add("Hidden");
+            psi.ArgumentList.Add("-EncodedCommand");
+            psi.ArgumentList.Add(encoded);
+            psi.Environment["VOLT_UPDATE_SRC"] = downloadedFilePath;
+            psi.Environment["VOLT_UPDATE_DST"] = currentExe;
+
+            Process.Start(psi);
             Environment.Exit(0);
             return;
         }
 
-        // Se for ZIP ou outro formato, abre a pasta ou arquivo
         Process.Start(new ProcessStartInfo
         {
             FileName = downloadedFilePath,

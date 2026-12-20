@@ -276,4 +276,28 @@ Check(AdBlocker.BuildPageScript(false, true) == "", "Não gera script quando blo
 Check(AdBlocker.BuildPageScript(true, false).Contains("adsbygoogle") && !AdBlocker.BuildPageScript(true, false).Contains("antiAdblockPhrases"), "Gera apenas ocultação cosmética sem anti-adblock quando ignorar avisos está desativado");
 Check(AdBlocker.BuildPageScript(true, true).Contains("antiAdblockPhrases"), "Inclui proteção para ignorar avisos anti-AdBlock quando ativado");
 
+// Testes de segurança da conexão (barra de endereços)
+Check(ResourcePolicy.ConnectionSecurity("https://banco.exemplo.com.br") == ConnectionSecurityKind.Https, "Classifica HTTPS como seguro");
+Check(ResourcePolicy.ConnectionSecurity("http://site.exemplo.com") == ConnectionSecurityKind.InsecureHttp, "Classifica HTTP externo como não seguro");
+Check(ResourcePolicy.ConnectionSecurity("http://localhost:3000") == ConnectionSecurityKind.LocalHttp, "Classifica localhost HTTP como local");
+Check(ResourcePolicy.ConnectionSecurity("http://127.0.0.1:8080") == ConnectionSecurityKind.LocalHttp, "Classifica 127.0.0.1 HTTP como local");
+Check(ResourcePolicy.ConnectionSecurity(null) == ConnectionSecurityKind.None, "Classifica URL nula como sem conexão");
+Check(ResourcePolicy.ConnectionSecurity("javascript:alert(1)") == ConnectionSecurityKind.None, "Classifica javascript: como sem conexão");
+
+// Testes de segurança do atualizador (repositório oficial, host confiável e SHA-256)
+Check(UpdateManager.Repositories.Length == 1 && UpdateManager.Repositories[0] == "ToltalTouch/volt-browser", "Atualizador usa apenas o repositório oficial");
+Check(UpdateManager.IsTrustedDownloadUrl("https://github.com/ToltalTouch/volt-browser/releases/download/v0.7.0/VOLT.exe"), "Aceita URL oficial de release do GitHub");
+Check(UpdateManager.IsTrustedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/123"), "Aceita host oficial objects.githubusercontent.com");
+Check(!UpdateManager.IsTrustedDownloadUrl("https://github.com/outro-usuario/volt-browser/releases/download/v0.7.0/VOLT.exe"), "Rejeita release de repositório de terceiro");
+Check(!UpdateManager.IsTrustedDownloadUrl("http://github.com/ToltalTouch/volt-browser/releases/download/v0.7.0/VOLT.exe"), "Rejeita download por HTTP não criptografado");
+Check(!UpdateManager.IsTrustedDownloadUrl("https://github.com.evil.test/ToltalTouch/volt-browser/releases/download/v0.7.0/VOLT.exe"), "Rejeita domínio falsificado");
+string validSha = new string('a', 64);
+Check(UpdateManager.TryParseSha256("sha256:" + validSha.ToUpperInvariant(), out string parsedSha) && parsedSha == validSha, "Analisa digest SHA-256 com prefixo sha256:");
+Check(UpdateManager.TryParseSha256(validSha, out parsedSha) && parsedSha == validSha, "Analisa SHA-256 puro de 64 hex");
+Check(!UpdateManager.TryParseSha256("sha256:1234", out _), "Rejeita SHA-256 curto");
+Check(!UpdateManager.TryParseSha256(new string('g', 64), out _), "Rejeita caracteres não hexadecimais no SHA-256");
+string sampleChecksums = $"{validSha}  VOLT-Portable-v0.7.0.zip\n{new string('b', 64)} *VOLT.exe\n";
+Check(UpdateManager.ExtractSha256FromChecksums(sampleChecksums, "VOLT.exe") == new string('b', 64), "Extrai SHA-256 correspondente ao asset do arquivo SHA256SUMS");
+Check(UpdateManager.ExtractSha256FromChecksums(sampleChecksums, "outro.exe") is null, "Retorna null quando asset não está no SHA256SUMS");
+
 Console.WriteLine($"{checks} verificações passaram.");

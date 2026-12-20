@@ -1,5 +1,7 @@
 namespace Volt;
 
+enum ConnectionSecurityKind { None, Https, LocalHttp, InsecureHttp }
+
 static class ResourcePolicy
 {
     public static readonly string[] TrackerDomains =
@@ -10,6 +12,24 @@ static class ResourcePolicy
 
     public static bool IsHttp(string value) => Uri.TryCreate(value, UriKind.Absolute, out var uri)
         && (uri.Scheme == "https" || uri.Scheme == "http");
+
+    public static ConnectionSecurityKind ConnectionSecurity(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !Uri.TryCreate(value, UriKind.Absolute, out var uri))
+            return ConnectionSecurityKind.None;
+        if (uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+            return ConnectionSecurityKind.Https;
+        if (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase))
+        {
+            if (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+                || uri.Host == "127.0.0.1"
+                || uri.Host == "::1"
+                || uri.Host == "[::1]")
+                return ConnectionSecurityKind.LocalHttp;
+            return ConnectionSecurityKind.InsecureHttp;
+        }
+        return ConnectionSecurityKind.None;
+    }
 
     public static string Address(string input)
     {

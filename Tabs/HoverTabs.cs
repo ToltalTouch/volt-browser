@@ -48,13 +48,17 @@ sealed class BrowserTabsHeader : Control
     public event Action<IReadOnlyList<TabPage>,int>? MoveGroupRequested;
     public event Action<IReadOnlyList<TabPage>>? CloseGroupRequested;
     public event Action<TabPage, Point>? DetachRequested;
+    public event Action<TabPage, Point, float>? TearOffRequested;
+    public event Action<BrowserWindow, int>? DockRequested;
     readonly System.Windows.Forms.Timer animation = new() { Interval = 16 };
     readonly ToolTip tooltip = new() { InitialDelay = 700 };
     TabPage? hover, candidate, pressedClose;
-    Point pointer = new(-1, -1), origin;
-    bool dragging, reveal = true, hotClose;
-    int start, destination;
+    Point pointer = new(-1, -1), origin, windowDragOffset;
+    bool dragging, windowDragging, reveal = true, hotClose;
+    int start, destination, externalDropSlot = -1, dropTargetSlot = -1;
+    BrowserWindow? dropTargetWindow;
     float grabOffset;
+    internal bool IsWindowDragging => windowDragging;
     RectangleF plus, left, right, tabViewport;
     long lastFrame, lastScroll;
     public event Action? NewRequested;
@@ -187,6 +191,27 @@ sealed class BrowserTabsHeader : Control
         }
         Circle(g, plus, "+", true);
         if (!left.IsEmpty) { Circle(g, left, "‹", false); Circle(g, right, "›", false); }
+        if (externalDropSlot >= 0)
+        {
+            var pages = Pages;
+            float barX;
+            if (pages.Count == 0)
+            {
+                barX = Px(10);
+            }
+            else
+            {
+                var geometry = TabLayout.Calculate(pages.Count, Width / DpiFactor, start, pages.IndexOf(model.SelectedTab!), false);
+                int localSlot = Math.Clamp(externalDropSlot - geometry.Start, 0, geometry.Visible);
+                barX = Px(8) + localSlot * Px(geometry.Width + 4) - Px(2);
+            }
+            var accent = Dark ? Color.FromArgb(56, 189, 248) : Color.FromArgb(2, 132, 199);
+            using var tint = new SolidBrush(Color.FromArgb(38, accent));
+            g.FillRectangle(tint, new RectangleF(0, 0, Width, Height));
+            using var barBrush = new SolidBrush(accent);
+            using var barPath = Shape(new RectangleF(barX - Px(1.5f), Px(4), Px(3.5f), Height - Px(8)), Px(1.75f));
+            g.FillPath(barBrush, barPath);
+        }
     }
     void DrawTab(Graphics g, TabPage page, RectangleF b, float opacity, bool ghost)
     {
@@ -255,20 +280,171 @@ sealed class BrowserTabsHeader : Control
         var p=PointToClient(screen);
         return AtPlus(p) || Hit(p) is not null;
     }
+    internal int GetInsertSlotForScreenPoint(Point screenPt)
+    {
+        var pages = Pages;
+        if (pages.Count == 0) return 0;
+        var clientPt = PointToClient(screenPt);
+        var geometry = TabLayout.Calculate(pages.Count, Width / DpiFactor, start, pages.IndexOf(model.SelectedTab!), false);
+        float pitch = Px(geometry.Width + 4);
+        int offset = (int)Math.Floor((clientPt.X - Px(8)) / pitch + 0.5f);
+        return Math.Clamp(geometry.Start + offset, 0, pages.Count);
+    }
+    internal void SetExternalDropSlot(int slot)
+    {
+        if (externalDropSlot == slot) return;
+        externalDropSlot = slot;
+        Invalidate();
+    }
+    internal void ClearExternalDropSlot()
+    {
+        if (externalDropSlot == -1) return;
+        externalDropSlot = -1;
+        Invalidate();
+    }
+    internal void BeginLiveWindowDrag(TabPage page, Point grabOffsetInWindow)
+    {
+        if (IsDisposed || FindForm() is not BrowserWindow owner) return;
+        candidate = page;
+        windowDragOffset = grabOffsetInWindow;
+        tooltip.Hide(this);
+        if ((Control.MouseButtons & MouseButtons.Left) == 0)
+        {
+            var pt = Cursor.Position;
+            if (BrowserAppContext.FindDropTarget(owner, pt, out int slot) is { } target)
+            {
+                candidate = null;
+                DockRequested?.Invoke(target, slot);
+            }
+            else
+            {
+                candidate = null;
+            }
+            return;
+        }
+        windowDragging = true;
+        dragging = false;
+        Capture = true;
+        UpdateWindowDrag(Cursor.Position);
+    }
+    void UpdateWindowDrag(Point screenPt)
+    {
+        if (FindForm() is not BrowserWindow owner || owner.IsDisposed) return;
+        owner.Location = new Point(screenPt.X - windowDragOffset.X, screenPt.Y - windowDragOffset.Y);
+        var nextTarget = BrowserAppContext.FindDropTarget(owner, screenPt, out int nextSlot);
+        if (dropTargetWindow is not null && dropTargetWindow != nextTarget)
+        {
+            dropTargetWindow.SetExternalDropPreview(-1);
+        }
+        dropTargetWindow = nextTarget;
+        dropTargetSlot = nextTarget is not null ? nextSlot : -1;
+        if (dropTargetWindow is not null)
+        {
+            dropTargetWindow.SetExternalDropPreview(dropTargetSlot);
+            if (Math.Abs(owner.Opacity - 0.72) > 0.01) owner.Opacity = 0.72;
+        }
+        else
+        {
+            if (Math.Abs(owner.Opacity - 1.0) > 0.01) owner.Opacity = 1.0;
+        }
+    }
+    void EndWindowDrag(bool commitDock)
+    {
+        if (!windowDragging) return;
+        windowDragging = false;
+        candidate = null;
+        dragging = false;
+        dragGroup = [];
+        Capture = false;
+
+        var target = dropTargetWindow;
+        int slot = dropTargetSlot;
+        if (target is not null)
+        {
+            target.SetExternalDropPreview(-1);
+            dropTargetWindow = null;
+            dropTargetSlot = -1;
+        }
+        if (FindForm() is BrowserWindow owner && !owner.IsDisposed)
+        {
+            if (Math.Abs(owner.Opacity - 1.0) > 0.01) owner.Opacity = 1.0;
+        }
+        if (commitDock && target is not null && slot >= 0)
+        {
+            DockRequested?.Invoke(target, slot);
+        }
+        else if (FindForm() is BrowserWindow remaining && !remaining.IsDisposed && remaining.WindowState == FormWindowState.Normal)
+        {
+            var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+            if (remaining.Top < area.Top) remaining.Top = area.Top;
+        }
+    }
     bool AtClose(TabPage page, Point p) => hits.TryGetValue(page, out var b) && CloseBox(b).Contains(p);
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e); var oldPointer = pointer; pointer = e.Location;
+        if (windowDragging)
+        {
+            if ((e.Button & MouseButtons.Left) == 0)
+            {
+                EndWindowDrag(commitDock: true);
+                return;
+            }
+            UpdateWindowDrag(Cursor.Position);
+            return;
+        }
         if (candidate is not null && (e.Button & MouseButtons.Left) != 0)
         {
             if (!dragging && (Math.Abs(e.X - origin.X) > SystemInformation.DragSize.Width / 2 || Math.Abs(e.Y - origin.Y) > SystemInformation.DragSize.Height / 2))
             {
+                if (Pages.Count <= 1 && FindForm() is BrowserWindow owner)
+                {
+                    var screenNow = Cursor.Position;
+                    if (owner.WindowState == FormWindowState.Maximized)
+                    {
+                        float ratio = Math.Clamp((float)origin.X / Math.Max(1, Width), 0.05f, 0.45f);
+                        var restoreSize = owner.RestoreBounds.Width >= owner.MinimumSize.Width && owner.RestoreBounds.Height >= owner.MinimumSize.Height
+                            ? owner.RestoreBounds.Size
+                            : new Size(1240, 820);
+                        owner.WindowState = FormWindowState.Normal;
+                        owner.Size = restoreSize;
+                        int newGrabX = (int)Math.Clamp(restoreSize.Width * ratio, Px(28), Math.Max(Px(28), restoreSize.Width - Px(140)));
+                        int newGrabY = (int)Math.Clamp(origin.Y, Px(8), Math.Max(Px(8), Height - Px(6)));
+                        windowDragOffset = new Point(newGrabX, newGrabY);
+                    }
+                    else
+                    {
+                        var screenOrigin = PointToScreen(origin);
+                        windowDragOffset = new Point(screenOrigin.X - owner.Left, screenOrigin.Y - owner.Top);
+                    }
+                    tooltip.Hide(this);
+                    windowDragging = true;
+                    Capture = true;
+                    UpdateWindowDrag(screenNow);
+                    return;
+                }
                 dragging=true;Capture=true;
                 dragGroup=Pages.Where(p=>selection.Items.Contains(p)).ToArray();
                 if(dragGroup.Length==0)dragGroup=[candidate];
                 destination=Pages.IndexOf(dragGroup.Length>1?dragGroup[0]:candidate);tooltip.Hide(this);
             }
-            if (dragging) { UpdateDestination(); StartAnimation(); Invalidate(); return; }
+            if (dragging)
+            {
+                if (dragGroup.Length == 1 && Pages.Count > 1 && (e.Y < -Px(20) || e.Y > Height + Px(28)))
+                {
+                    var tearPage = candidate;
+                    float offset = grabOffset;
+                    var screenPt = Cursor.Position;
+                    dragging = false;
+                    candidate = null;
+                    dragGroup = [];
+                    Capture = false;
+                    RefreshLayout();
+                    TearOffRequested?.Invoke(tearPage, screenPt, offset);
+                    return;
+                }
+                UpdateDestination(); StartAnimation(); Invalidate(); return;
+            }
         }
         var next = Hit(pointer); bool close = next is not null && AtClose(next, pointer);
         bool previousButton = AtPlus(oldPointer) || left.Contains(oldPointer) || right.Contains(oldPointer);
@@ -336,6 +512,11 @@ sealed class BrowserTabsHeader : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e); if (e.Button != MouseButtons.Left) return;
+        if (windowDragging)
+        {
+            EndWindowDrag(commitDock: true);
+            return;
+        }
         var close=pressedClose;var page=candidate;bool moved=dragging;int target=destination;var group=dragGroup;
         if(moved && page is not null && visuals.TryGetValue(page,out var v))v.X=Ghost().X;
         pressedClose=null;candidate=null;dragging=false;dragGroup=[];Capture=false;
@@ -364,7 +545,11 @@ sealed class BrowserTabsHeader : Control
     }
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
-        if (!Capture && (dragging || pressedClose is not null)) { dragging = false; dragGroup=[]; candidate = null; pressedClose = null; RefreshLayout(); }
+        if (!Capture && windowDragging)
+        {
+            EndWindowDrag(commitDock: (Control.MouseButtons & MouseButtons.Left) == 0);
+        }
+        else if (!Capture && (dragging || pressedClose is not null)) { dragging = false; dragGroup=[]; candidate = null; pressedClose = null; RefreshLayout(); }
         base.OnMouseCaptureChanged(e);
     }
     protected override void OnMouseLeave(EventArgs e)
@@ -389,6 +574,7 @@ sealed class BrowserTabsHeader : Control
         base.OnKeyDown(e); var pages = Pages; int current = pages.IndexOf(model.SelectedTab!);
         if (pages.Count == 0) return;
         if (e.KeyCode is Keys.Left or Keys.Right) { model.SelectedTab = pages[(current + (e.KeyCode == Keys.Left ? -1 : 1) + pages.Count) % pages.Count]; e.Handled = true; }
+        if (e.KeyCode == Keys.Escape && windowDragging) { EndWindowDrag(commitDock: false); e.Handled = true; return; }
         if (e.KeyCode == Keys.Escape && dragging) { candidate = null; dragging = false; dragGroup=[]; Capture = false; RefreshLayout(); e.Handled = true; }
     }
     protected override void Dispose(bool disposing)

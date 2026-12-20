@@ -36,6 +36,7 @@ sealed class ChromeButton : Button
 {
     internal string Kind = "";
     internal Image? CustomIcon;
+    internal Color? AccentColor;
     internal bool Pill;
     internal bool DarkTheme;
     bool hot;
@@ -79,7 +80,7 @@ sealed class ChromeButton : Button
             }
         }
 
-        var color = Enabled ? ForeColor : dark ? Color.FromArgb(89,101,118) : Color.FromArgb(150,160,170);
+        var color = Enabled ? (AccentColor ?? ForeColor) : dark ? Color.FromArgb(89,101,118) : Color.FromArgb(150,160,170);
         using var pen = new Pen(color, Math.Max(1.2f, DeviceDpi / 96f * 1.25f)) { StartCap=LineCap.Round, EndCap=LineCap.Round, LineJoin=LineJoin.Round };
         var state=g.Save(); float scale=DeviceDpi/96f; g.TranslateTransform(Width/2f, Height/2f); g.ScaleTransform(scale,scale);
         switch (Kind)
@@ -109,6 +110,25 @@ sealed class ChromeButton : Button
             case "restore":g.DrawRectangle(pen,-5,-2,8,8);g.DrawLines(pen,new PointF[]{new(-2,-5),new(6,-5),new(6,3)});break;
             case "close":g.DrawLine(pen,-4,-4,4,4);g.DrawLine(pen,4,-4,-4,4);break;
             case "home":g.DrawLines(pen,new PointF[]{new(-6,0),new(0,-6),new(6,0)});g.DrawLines(pen,new PointF[]{new(-4,-1),new(-4,6),new(4,6),new(4,-1)});break;
+            case "lock":
+                g.DrawArc(pen,-3.2f,-6.5f,6.4f,6.4f,180,180);
+                g.DrawLine(pen,-3.2f,-3.3f,-3.2f,-1f);
+                g.DrawLine(pen,3.2f,-3.3f,3.2f,-1f);
+                using (var lockPath = ChromeShape.Rounded(new RectangleF(-5,-1,10,7),1.8f))
+                    g.DrawPath(pen, lockPath);
+                break;
+            case "insecure":
+                g.DrawLines(pen,new PointF[]{new(0,-6),new(6.2f,5.2f),new(-6.2f,5.2f),new(0,-6)});
+                g.DrawLine(pen,0,-2.2f,0,1.4f);
+                using (var dotBrush = new SolidBrush(color))
+                    g.FillEllipse(dotBrush,-0.9f,2.7f,1.8f,1.8f);
+                break;
+            case "local":
+                g.DrawEllipse(pen,-5.5f,-5.5f,11,11);
+                g.DrawLine(pen,0,-1.5f,0,2.8f);
+                using (var infoBrush = new SolidBrush(color))
+                    g.FillEllipse(infoBrush,-0.9f,-3.8f,1.8f,1.8f);
+                break;
             default:
                 if (CustomIcon is not null)
                 {

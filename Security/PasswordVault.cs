@@ -5,6 +5,7 @@ namespace Volt;
 
 static class PasswordVault
 {
+    static readonly byte[] VaultEntropy = "VOLT.Browser.PasswordVault.v2"u8.ToArray();
     static string FilePath => AppPaths.PasswordsFile;
     static T Locked<T>(Func<T> operation)
     {
@@ -17,11 +18,16 @@ static class PasswordVault
         }
         finally{if(held)gate.ReleaseMutex();}
     }
+    static byte[] UnprotectBytes(byte[] encrypted)
+    {
+        try { return ProtectedData.Unprotect(encrypted, VaultEntropy, DataProtectionScope.CurrentUser); }
+        catch (CryptographicException) { return ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser); }
+    }
     static List<PasswordEntry> Read()
     {
         if(!File.Exists(FilePath))return [];
         if(new FileInfo(FilePath).Length>20*1024*1024)throw new CryptographicException();
-        byte[] plain=ProtectedData.Unprotect(File.ReadAllBytes(FilePath),null,DataProtectionScope.CurrentUser);
+        byte[] plain=UnprotectBytes(File.ReadAllBytes(FilePath));
         try
         {
             var entries=JsonSerializer.Deserialize<List<PasswordEntry>>(plain)??throw new CryptographicException();
@@ -35,7 +41,7 @@ static class PasswordVault
         byte[] plain=JsonSerializer.SerializeToUtf8Bytes(entries);byte[] encrypted;
         if(plain.Length>19*1024*1024)
         {CryptographicOperations.ZeroMemory(plain);throw new InvalidDataException("O cofre atingiu o limite de tamanho. Nenhuma entrada foi alterada.");}
-        try{encrypted=ProtectedData.Protect(plain,null,DataProtectionScope.CurrentUser);}
+        try{encrypted=ProtectedData.Protect(plain,VaultEntropy,DataProtectionScope.CurrentUser);}
         finally{CryptographicOperations.ZeroMemory(plain);}
         if(encrypted.Length>20*1024*1024)throw new InvalidDataException("O cofre atingiu o limite de tamanho. Nenhuma entrada foi alterada.");
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);

@@ -1295,6 +1295,7 @@ sealed partial class BrowserWindow
         using (var redraw = new ThemeRedraw(this)) BrowserTheme.Apply(this, darkMode);
         addressSuggestions?.ApplyTheme(darkMode);
         ApplyModernMenuTheme(darkMode);
+        UpdateSecurityBadge(Current?.Url);
         UpdateModernMenuValues();
         BeginInvoke(new Action(() =>
         {
@@ -1366,15 +1367,27 @@ sealed partial class BrowserWindow
                 return;
             }
 
+            if (string.IsNullOrEmpty(info.DownloadUrl) || string.IsNullOrEmpty(info.ExpectedSha256))
+            {
+                if (MessageBox.Show(this,
+                    $"Nova versão disponível: v{info.LatestVersion}!\n\nEsta release não possui hash SHA-256 publicado para instalação automática segura. Deseja abrir a página oficial do GitHub para baixar manualmente?",
+                    "Atualização do VOLT", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes
+                    && ResourcePolicy.IsHttp(info.ReleaseUrl))
+                {
+                    await AddTab(info.ReleaseUrl);
+                }
+                return;
+            }
+
             if (MessageBox.Show(this,
-                $"Nova versão disponível: v{info.LatestVersion}!\n\nDeseja baixar e instalar a atualização agora?",
+                $"Nova versão disponível: v{info.LatestVersion}!\n\nDeseja baixar e verificar a integridade (SHA-256) da atualização agora?",
                 "Atualização do VOLT", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
                 status.Text = $"Baixando atualização v{info.LatestVersion}…";
                 var progress = new Progress<int>(p => status.Text = $"Baixando atualização v{info.LatestVersion}… {p}%");
                 string downloaded = await UpdateManager.DownloadUpdateAsync(info, progress);
                 if (MessageBox.Show(this,
-                    $"Atualização v{info.LatestVersion} baixada! Reiniciar o VOLT agora para aplicar?",
+                    $"Atualização v{info.LatestVersion} baixada e verificada (SHA-256 válido)! Reiniciar o VOLT agora para aplicar?",
                     "Atualização Pronta", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                 {
                     UpdateManager.ApplyUpdateAndRestart(downloaded);
