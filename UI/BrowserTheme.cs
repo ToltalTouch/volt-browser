@@ -6,6 +6,25 @@ namespace Volt;
 
 static class BrowserTheme
 {
+    public static bool IsTaskbarDarkMode()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+                if (key?.GetValue("SystemUsesLightTheme") is int systemLight)
+                    return systemLight == 0;
+                if (key?.GetValue("AppsUseLightTheme") is int appsLight)
+                    return appsLight == 0;
+            }
+            catch { }
+            return false;
+        }
+
+        return IsSystemDarkMode();
+    }
+
     public static bool IsSystemDarkMode()
     {
         if (OperatingSystem.IsWindows())
@@ -13,8 +32,10 @@ static class BrowserTheme
             try
             {
                 using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-                if (key?.GetValue("AppsUseLightTheme") is int value)
-                    return value == 0;
+                if (key?.GetValue("SystemUsesLightTheme") is int systemLight)
+                    return systemLight == 0;
+                if (key?.GetValue("AppsUseLightTheme") is int appsLight)
+                    return appsLight == 0;
             }
             catch { }
             return false;

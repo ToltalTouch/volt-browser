@@ -94,6 +94,7 @@ sealed partial class BrowserWindow : Form
     CoreWebView2Environment? environment;
     Task<CoreWebView2Environment>? environmentTask;
     string themeFile => AppPaths.ThemeFile;
+    string themeMode = "system";
     bool darkMode;
     bool blockTrackers = true;
     bool deepEconomy;
@@ -114,22 +115,24 @@ sealed partial class BrowserWindow : Form
     bool closing;
     bool economy = true;
     OutsidePanelClick? outsideDownloadClick;
+    Icon? taskbarBigIcon;
+    Icon? taskbarSmallIcon;
+    bool? appliedTaskbarDark;
     BrowserTab? Current => tabs.SelectedTab is { } page && items.TryGetValue(page, out var tab) ? tab : null;
 
     public BrowserWindow(string? initialUrl = null)
     {
         LoadBrowsingPreferences();
         Text = "VOLT — Navegue sem peso";
-        using var iconStream = typeof(BrowserWindow).Assembly.GetManifestResourceStream("Volt.AppIcon");
-        if (iconStream is not null)
+        ApplyTaskbarIcon(force: true);
+        HandleCreated += (_, _) => PushTaskbarIconToWindow();
+        FormClosed += (_, _) =>
         {
-            using var embeddedIcon = new Icon(iconStream);
-            Icon = (Icon)embeddedIcon.Clone();
-        }
-        else if (Icon.ExtractAssociatedIcon(Application.ExecutablePath) is { } exeIcon)
-        {
-            Icon = exeIcon;
-        }
+            taskbarBigIcon?.Dispose();
+            taskbarBigIcon = null;
+            taskbarSmallIcon?.Dispose();
+            taskbarSmallIcon = null;
+        };
         ShowIcon=true;
         Size = new(1240, 820);
         FormBorderStyle = FormBorderStyle.None;
@@ -226,15 +229,15 @@ sealed partial class BrowserWindow : Form
         tabs.SelectedIndexChanged += (_, _) => SelectTab();
         try
         {
-            darkMode = File.Exists(themeFile)
-                ? File.ReadAllText(themeFile).Trim() == "dark"
-                : BrowserTheme.IsSystemDarkMode();
+            string? savedTheme = File.Exists(themeFile) ? File.ReadAllText(themeFile).Trim().ToLowerInvariant() : null;
+            themeMode = savedTheme is "dark" or "light" or "system" ? savedTheme : "system";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            darkMode = BrowserTheme.IsSystemDarkMode();
+            themeMode = "system";
         }
-        ApplyAppIcon(darkMode);
+        darkMode = ResolveThemeDarkMode(themeMode);
+        ApplySidebarLogo(darkMode);
         var popup = new ContextMenuStrip();
         var dark = new ToolStripMenuItem("Modo escuro") { Checked = darkMode, CheckOnClick = true };
         dark.CheckedChanged += (_, _) =>
@@ -375,36 +378,88 @@ sealed partial class BrowserWindow : Form
         };
     }
 
-    void ApplyAppIcon(bool isDark)
+    static bool ResolveThemeDarkMode(string mode) => mode switch
     {
-        string resourceName = isDark ? "Volt.AppIconDark" : "Volt.AppIcon";
-        using var iconStream = typeof(BrowserWindow).Assembly.GetManifestResourceStream(resourceName)
-            ?? typeof(BrowserWindow).Assembly.GetManifestResourceStream("Volt.AppIcon");
-        if (iconStream is not null)
+        "dark" => true,
+        "light" => false,
+        _ => BrowserTheme.IsSystemDarkMode()
+    };
+
+    void SyncWithSystemTheme()
+    {
+        ApplyTaskbarIcon();
+        if (themeMode == "system")
         {
-            using var embeddedIcon = new Icon(iconStream);
-            var old = Icon;
-            Icon = (Icon)embeddedIcon.Clone();
-            old?.Dispose();
+            bool systemDark = BrowserTheme.IsSystemDarkMode();
+            if (systemDark != darkMode)
+            {
+                ApplyWindowTheme(systemDark);
+            }
+        }
+    }
+
+    void ApplyTaskbarIcon(bool force = false)
+    {
+        bool taskbarDark = BrowserTheme.IsTaskbarDarkMode();
+        if (!force && appliedTaskbarDark == taskbarDark && taskbarBigIcon is not null) return;
+
+        string resourceName = taskbarDark ? "Volt.AppIconDark" : "Volt.AppIcon";
+        var assembly = typeof(BrowserWindow).Assembly;
+        using var bigStream = assembly.GetManifestResourceStream(resourceName)
+            ?? assembly.GetManifestResourceStream("Volt.AppIcon");
+        using var smallStream = assembly.GetManifestResourceStream(resourceName)
+            ?? assembly.GetManifestResourceStream("Volt.AppIcon");
+
+        Icon? newBig = null;
+        Icon? newSmall = null;
+        if (bigStream is not null)
+        {
+            newBig = new Icon(bigStream, SystemInformation.IconSize);
+            newSmall = smallStream is not null
+                ? new Icon(smallStream, SystemInformation.SmallIconSize)
+                : (Icon)newBig.Clone();
         }
         else if (Icon is null && Icon.ExtractAssociatedIcon(Application.ExecutablePath) is { } exeIcon)
         {
-            Icon = exeIcon;
+            newBig = exeIcon;
+            newSmall = (Icon)exeIcon.Clone();
         }
 
-        if (IsHandleCreated && Icon is not null)
-        {
-            const int WM_SETICON = 0x0080;
-            SendMessage(Handle, WM_SETICON, (IntPtr)0, Icon.Handle);
-            SendMessage(Handle, WM_SETICON, (IntPtr)1, Icon.Handle);
-        }
+        if (newBig is null) return;
 
-        if (sidebarLogo is not null)
-        {
-            var oldImg = sidebarLogo.Image;
-            sidebarLogo.Image = Icon?.ToBitmap();
-            oldImg?.Dispose();
-        }
+        var oldBig = taskbarBigIcon;
+        var oldSmall = taskbarSmallIcon;
+        taskbarBigIcon = newBig;
+        taskbarSmallIcon = newSmall;
+        appliedTaskbarDark = taskbarDark;
+        Icon = newBig;
+        PushTaskbarIconToWindow();
+        oldBig?.Dispose();
+        oldSmall?.Dispose();
+    }
+
+    void PushTaskbarIconToWindow()
+    {
+        if (!IsHandleCreated) return;
+        const int WM_SETICON = 0x0080;
+        var small = taskbarSmallIcon ?? Icon;
+        var big = taskbarBigIcon ?? Icon;
+        if (small is not null) SendMessage(Handle, WM_SETICON, (IntPtr)0, small.Handle);
+        if (big is not null) SendMessage(Handle, WM_SETICON, (IntPtr)1, big.Handle);
+    }
+
+    void ApplySidebarLogo(bool isDark)
+    {
+        if (sidebarLogo is null) return;
+        string resourceName = isDark ? "Volt.AppIconDark" : "Volt.AppIcon";
+        var assembly = typeof(BrowserWindow).Assembly;
+        using var iconStream = assembly.GetManifestResourceStream(resourceName)
+            ?? assembly.GetManifestResourceStream("Volt.AppIcon");
+        if (iconStream is null) return;
+        using var sizedIcon = new Icon(iconStream, new Size(64, 64));
+        var oldImg = sidebarLogo.Image;
+        sidebarLogo.Image = sizedIcon.ToBitmap();
+        oldImg?.Dispose();
     }
 
     void SetWebTheme(BrowserView view)

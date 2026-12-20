@@ -4,7 +4,7 @@ sealed partial class BrowserWindow
 {
     void ShowBrowserImportDialog()
     {
-        modernToolsPopup?.Hide();
+        CloseAllMenus();
 
         using var dialog = new Form
         {

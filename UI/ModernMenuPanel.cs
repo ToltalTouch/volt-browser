@@ -33,6 +33,7 @@ sealed partial class BrowserWindow
             Font = new Font("Segoe UI", 8.5f);
             DoubleBuffered = true;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            SetStyle(ControlStyles.Selectable, false);
         }
 
         protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
@@ -103,6 +104,7 @@ sealed partial class BrowserWindow
             Font = new Font("Segoe UI", 9f);
             DoubleBuffered = true;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            SetStyle(ControlStyles.Selectable, false);
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -198,7 +200,7 @@ sealed partial class BrowserWindow
         }
     }
 
-    sealed class ModernPillButton : Button
+    sealed class ModernPillButton : Control
     {
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public bool IsActive { get; set; }
@@ -206,29 +208,48 @@ sealed partial class BrowserWindow
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public bool Dark { get; set; }
 
+        bool hovered;
+
         public ModernPillButton(string text)
         {
-            Text = text;
-            AutoSize = true;
-            Height = 26;
             Padding = new Padding(7, 1, 7, 1);
             Margin = new Padding(2, 2, 2, 2);
             Cursor = Cursors.Hand;
             Font = new Font("Segoe UI", 8.5f);
-            FlatStyle = FlatStyle.Flat;
-            FlatAppearance.BorderSize = 0;
             DoubleBuffered = true;
-            UseMnemonic = false;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            SetStyle(ControlStyles.Selectable, false);
+            Text = text;
+            Size = GetPreferredSize(Size.Empty);
         }
+
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            var textSize = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            return new Size(Math.Max(26, textSize.Width + Padding.Horizontal + 6), 26);
+        }
+
+        protected override void OnTextChanged(EventArgs e)
+        {
+            base.OnTextChanged(e);
+            if (Dock == DockStyle.None) Size = GetPreferredSize(Size.Empty);
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent?.BackColor ?? BackColor);
 
             Color bg = IsActive
                 ? (Dark ? Color.FromArgb(14, 165, 233) : Color.FromArgb(2, 132, 199))
-                : (Dark ? Color.FromArgb(54, 59, 68) : Color.FromArgb(235, 240, 246));
+                : hovered
+                    ? (Dark ? Color.FromArgb(68, 74, 86) : Color.FromArgb(220, 230, 242))
+                    : (Dark ? Color.FromArgb(54, 59, 68) : Color.FromArgb(235, 240, 246));
 
             Color textCol = IsActive
                 ? Color.White
@@ -245,7 +266,7 @@ sealed partial class BrowserWindow
             }
 
             TextRenderer.DrawText(g, Text, Font, ClientRectangle, textCol,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
         }
     }
 
@@ -322,6 +343,7 @@ sealed partial class BrowserWindow
 
     readonly List<(ModernPillButton Btn, int Minutes)> modernTimePills = new();
     readonly List<(ModernPillButton Btn, int Count)> modernPriorityPills = new();
+    readonly List<(ModernPillButton Btn, string Mode)> modernThemePills = new();
     ModernPillButton? modernCustomPriorityPill;
 
     ChromeMenuRow? rowEconomyToggle;
@@ -329,13 +351,13 @@ sealed partial class BrowserWindow
     ChromeMenuRow? rowDeepToggle;
     ChromeMenuRow? rowAutoMemToggle;
     ChromeMenuRow? rowBlockersToggle;
-    ChromeMenuRow? rowDarkToggle;
     ChromeMenuRow? rowBookmarksToggle;
     ChromeMenuRow? rowRestoreTabsToggle;
     ChromeMenuRow? activeSubmenuRow;
 
-    readonly System.Windows.Forms.Timer submenuHoverTimer = new() { Interval = 70 };
+    readonly System.Windows.Forms.Timer submenuHoverTimer = new() { Interval = 110 };
     Action? pendingSubmenuAction;
+    Point submenuAnchorPoint;
     readonly Dictionary<string, Panel> cachedSubmenus = new();
     OutsidePanelClick? outsideMenuClick;
 
@@ -351,10 +373,23 @@ sealed partial class BrowserWindow
             return !inMain && !inSub;
         }
 
-        outsideMenuClick = new OutsidePanelClick(this, IsOutsideAllMenus, CloseAllMenus);
-        menuMessageFilter = new MenuMessageFilter(pt => IsOutsideAllMenus(pt) && !menuButton.RectangleToScreen(menuButton.ClientRectangle).Contains(pt), CloseAllMenus);
+        bool IsOutsideMenuAndButton(Point pt) =>
+            IsOutsideAllMenus(pt) && !menuButton.RectangleToScreen(menuButton.ClientRectangle).Contains(pt);
 
-        Deactivate += (_, _) => CloseAllMenus();
+        outsideMenuClick = new OutsidePanelClick(this, IsOutsideMenuAndButton, CloseAllMenus);
+        menuMessageFilter = new MenuMessageFilter(IsOutsideMenuAndButton, CloseAllMenus);
+
+        Deactivate += (_, _) =>
+        {
+            if (modernToolsPopup == null || !modernToolsPopup.Visible) return;
+            BeginInvoke(new Action(() =>
+            {
+                if (closing || IsDisposed) return;
+                var active = Form.ActiveForm;
+                if (active == this || active == modernToolsPopup || active == modernSubPopup) return;
+                CloseAllMenus();
+            }));
+        };
         LocationChanged += (_, _) => CloseAllMenus();
         SizeChanged += (_, _) => CloseAllMenus();
 
@@ -375,8 +410,13 @@ sealed partial class BrowserWindow
         submenuHoverTimer.Tick += (_, _) =>
         {
             submenuHoverTimer.Stop();
-            pendingSubmenuAction?.Invoke();
+            var action = pendingSubmenuAction;
             pendingSubmenuAction = null;
+            if (modernSubPopup != null && modernSubPopup.Visible && modernSubPopup.Bounds.Contains(Cursor.Position))
+            {
+                return;
+            }
+            action?.Invoke();
         };
 
         int menuWidth = (int)(328 * DeviceDpi / 96f);
@@ -608,6 +648,12 @@ sealed partial class BrowserWindow
         row.Click += (_, _) =>
         {
             submenuHoverTimer.Stop();
+            pendingSubmenuAction = null;
+            if (activeSubmenuRow == row && modernSubPopup != null && modernSubPopup.Visible)
+            {
+                submenuAnchorPoint = Cursor.Position;
+                return;
+            }
             OpenSubmenuForRow(row, buildSubmenu);
         };
         return row;
@@ -621,9 +667,51 @@ sealed partial class BrowserWindow
         return row;
     }
 
+    bool IsMovingTowardSubmenu(Point current)
+    {
+        if (modernSubPopup == null || !modernSubPopup.Visible || modernToolsPopup == null) return false;
+        var sub = modernSubPopup.Bounds;
+        bool onLeft = sub.Right <= modernToolsPopup.Left + 4;
+        int edgeX = onLeft ? sub.Right : sub.Left;
+
+        // Only treat as aiming toward submenu when cursor moved horizontally closer to the submenu edge
+        if (onLeft ? current.X >= submenuAnchorPoint.X : current.X <= submenuAnchorPoint.X)
+            return false;
+
+        var a = submenuAnchorPoint;
+        var b = new Point(edgeX, sub.Top - 16);
+        var c = new Point(edgeX, sub.Bottom + 16);
+        return PointInTriangle(current, a, b, c);
+    }
+
+    static bool PointInTriangle(Point p, Point a, Point b, Point c)
+    {
+        static long Cross(Point u, Point v, Point w) =>
+            (long)(u.X - w.X) * (v.Y - w.Y) - (long)(v.X - w.X) * (u.Y - w.Y);
+
+        long d1 = Cross(p, a, b);
+        long d2 = Cross(p, b, c);
+        long d3 = Cross(p, c, a);
+        bool hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
+        bool hasPos = d1 > 0 || d2 > 0 || d3 > 0;
+        return !(hasNeg && hasPos);
+    }
+
     void ScheduleSubmenu(ChromeMenuRow row, Func<Panel> builder)
     {
         submenuHoverTimer.Stop();
+        if (activeSubmenuRow == row && modernSubPopup != null && modernSubPopup.Visible)
+        {
+            pendingSubmenuAction = null;
+            submenuAnchorPoint = Cursor.Position;
+            return;
+        }
+
+        var cursor = Cursor.Position;
+        bool aiming = IsMovingTowardSubmenu(cursor);
+        if (!aiming) submenuAnchorPoint = cursor;
+
+        submenuHoverTimer.Interval = aiming ? 320 : 110;
         pendingSubmenuAction = () => OpenSubmenuForRow(row, builder);
         submenuHoverTimer.Start();
     }
@@ -631,6 +719,15 @@ sealed partial class BrowserWindow
     void ScheduleCloseSubmenu()
     {
         submenuHoverTimer.Stop();
+        if (modernSubPopup == null || !modernSubPopup.Visible)
+        {
+            pendingSubmenuAction = null;
+            return;
+        }
+
+        var cursor = Cursor.Position;
+        bool aiming = IsMovingTowardSubmenu(cursor);
+        submenuHoverTimer.Interval = aiming ? 320 : 160;
         pendingSubmenuAction = () =>
         {
             if (modernSubPopup != null && modernSubPopup.Visible && !modernSubPopup.Bounds.Contains(Cursor.Position))
@@ -653,13 +750,20 @@ sealed partial class BrowserWindow
         activeSubmenuRow = row;
         activeSubmenuRow.SubmenuActive = true;
         activeSubmenuRow.Invalidate();
+        submenuAnchorPoint = Cursor.Position;
 
+        var previousSubPanel = modernSubPanel;
         var content = builder();
         modernSubPanel = content;
         UpdateModernMenuValues();
         ApplyThemeToControlTree(content, darkMode);
 
         modernSubPopup.Controls.Clear();
+        if (previousSubPanel != null && previousSubPanel != content && !cachedSubmenus.ContainsValue(previousSubPanel))
+        {
+            previousSubPanel.Dispose();
+        }
+
         modernSubPopup.ClientSize = content.Size;
         content.Dock = DockStyle.Fill;
         modernSubPopup.Controls.Add(content);
@@ -668,11 +772,11 @@ sealed partial class BrowserWindow
         var mainBounds = modernToolsPopup.Bounds;
         var area = Screen.FromControl(this).WorkingArea;
 
-        // Open to the left of the main menu (like Chrome when menu is on right edge), fallback to right
-        int x = mainBounds.Left - content.Width - 4;
+        // Open flush to the left of the main menu (like Chrome when menu is on right edge), fallback to right
+        int x = mainBounds.Left - content.Width;
         if (x < area.Left + 4)
         {
-            x = Math.Min(area.Right - content.Width - 4, mainBounds.Right + 4);
+            x = Math.Min(area.Right - content.Width - 4, mainBounds.Right);
         }
         int y = Math.Clamp(rowScreen.Y - 6, area.Top + 6, Math.Max(area.Top + 6, area.Bottom - content.Height - 6));
 
@@ -682,6 +786,8 @@ sealed partial class BrowserWindow
 
     void HideSubmenu()
     {
+        submenuHoverTimer.Stop();
+        pendingSubmenuAction = null;
         if (activeSubmenuRow != null)
         {
             activeSubmenuRow.SubmenuActive = false;
@@ -720,6 +826,7 @@ sealed partial class BrowserWindow
         {
             Width = width,
             Height = 1,
+            Tag = "divider",
             BackColor = dark ? Color.FromArgb(58, 63, 72) : Color.FromArgb(226, 232, 240),
             Margin = new Padding(6, 5, 6, 5)
         };
@@ -918,7 +1025,7 @@ sealed partial class BrowserWindow
     // ================= SUBMENU 4: FAVORITOS & APARÊNCIA =================
     Panel BuildAppearanceSubmenu()
     {
-        int w = (int)(295 * DeviceDpi / 96f);
+        int w = (int)(308 * DeviceDpi / 96f);
         int inner = w - 16;
         var panel = CreateSubmenuContainer(w);
         var stack = CreateCardStack(w - 14);
@@ -936,15 +1043,6 @@ sealed partial class BrowserWindow
         };
         stack.Controls.Add(rowBookmarksToggle);
 
-        rowDarkToggle = new ChromeMenuRow("", "Modo escuro (on/off)", isToggle: true, isChecked: darkMode) { Width = inner };
-        rowDarkToggle.Click += (_, _) =>
-        {
-            ToggleDarkMode();
-            rowDarkToggle.Checked = darkMode;
-            rowDarkToggle.Invalidate();
-        };
-        stack.Controls.Add(rowDarkToggle);
-
         rowRestoreTabsToggle = new ChromeMenuRow("", "Restaurar abas ao iniciar", isToggle: true, isChecked: browsing.RestoreTabsOnStartup) { Width = inner };
         rowRestoreTabsToggle.Click += (_, _) =>
         {
@@ -958,9 +1056,40 @@ sealed partial class BrowserWindow
         };
         stack.Controls.Add(rowRestoreTabsToggle);
 
+        stack.Controls.Add(CreateSubmenuDivider(inner - 12, darkMode));
+
+        var themeLbl = new Label
+        {
+            Text = "Tema da janela:",
+            Font = new Font("Segoe UI", 8.25f),
+            AutoSize = true,
+            Margin = new Padding(10, 2, 0, 3),
+            UseMnemonic = false
+        };
+        stack.Controls.Add(themeLbl);
+
+        var themeFlow = new FlowLayoutPanel
+        {
+            Width = inner - 16,
+            MaximumSize = new Size(inner - 16, 0),
+            AutoSize = true,
+            WrapContents = true,
+            Margin = new Padding(10, 0, 0, 4)
+        };
+        modernThemePills.Clear();
+        foreach (var (mode, label) in new[] { ("system", "Automático"), ("light", "Claro"), ("dark", "Escuro") })
+        {
+            var pill = new ModernPillButton(label) { IsActive = themeMode == mode };
+            string targetMode = mode;
+            pill.Click += (_, _) => SetThemeMode(targetMode);
+            themeFlow.Controls.Add(pill);
+            modernThemePills.Add((pill, mode));
+        }
+        stack.Controls.Add(themeFlow);
+
         panel.Controls.Add(stack);
         stack.PerformLayout();
-        panel.Height = stack.GetPreferredSize(new Size(w - 14, 0)).Height + panel.Padding.Vertical + 4;
+        panel.Height = stack.GetPreferredSize(new Size(w - 14, 0)).Height + panel.Padding.Vertical + 6;
         return panel;
     }
 
@@ -1136,13 +1265,37 @@ sealed partial class BrowserWindow
         return panel;
     }
 
-    void ToggleDarkMode()
+    void SetThemeMode(string mode)
     {
-        darkMode = !darkMode;
-        ApplyAppIcon(darkMode);
+        themeMode = mode is "dark" or "light" or "system" ? mode : "system";
+        bool targetDark = ResolveThemeDarkMode(themeMode);
+        if (targetDark != darkMode)
+        {
+            ApplyWindowTheme(targetDark);
+        }
+        UpdateModernMenuValues();
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(themeFile)!);
+            File.WriteAllText(themeFile, themeMode);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        status.Text = themeMode switch
+        {
+            "dark" => "Tema escuro ativado manualmente.",
+            "light" => "Tema claro ativado manualmente.",
+            _ => "Tema automático ativado (acompanha o Windows)."
+        };
+    }
+
+    void ApplyWindowTheme(bool isDark)
+    {
+        darkMode = isDark;
+        ApplySidebarLogo(darkMode);
         using (var redraw = new ThemeRedraw(this)) BrowserTheme.Apply(this, darkMode);
         addressSuggestions?.ApplyTheme(darkMode);
         ApplyModernMenuTheme(darkMode);
+        UpdateModernMenuValues();
         BeginInvoke(new Action(() =>
         {
             if (closing) return;
@@ -1150,12 +1303,6 @@ sealed partial class BrowserWindow
             if (ready is not null) SetWebTheme(ready.View!);
             else if (whatsAppView?.CoreWebView2 is not null) SetWebTheme(whatsAppView);
         }));
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(themeFile)!);
-            File.WriteAllText(themeFile, darkMode ? "dark" : "light");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     void ShowCustomPriorityDialog()
@@ -1257,9 +1404,14 @@ sealed partial class BrowserWindow
         if (rowDeepToggle != null) { rowDeepToggle.Checked = deepEconomy; rowDeepToggle.Invalidate(); }
         if (rowAutoMemToggle != null) { rowAutoMemToggle.Checked = automaticMemory; rowAutoMemToggle.Invalidate(); }
         if (rowBlockersToggle != null) { rowBlockersToggle.Checked = blockTrackers; rowBlockersToggle.Invalidate(); }
-        if (rowDarkToggle != null) { rowDarkToggle.Checked = darkMode; rowDarkToggle.Invalidate(); }
         if (rowBookmarksToggle != null) { rowBookmarksToggle.Checked = browsing.ShowBookmarksBar; rowBookmarksToggle.Invalidate(); }
         if (rowRestoreTabsToggle != null) { rowRestoreTabsToggle.Checked = browsing.RestoreTabsOnStartup; rowRestoreTabsToggle.Invalidate(); }
+
+        foreach (var (btn, mode) in modernThemePills)
+        {
+            btn.IsActive = themeMode == mode;
+            btn.Invalidate();
+        }
 
         foreach (var (btn, mins) in modernTimePills)
         {
@@ -1289,6 +1441,11 @@ sealed partial class BrowserWindow
     {
         if (modernMenuPanel != null) ApplyThemeToControlTree(modernMenuPanel, isDark);
         if (modernSubPanel != null) ApplyThemeToControlTree(modernSubPanel, isDark);
+        foreach (var cached in cachedSubmenus.Values)
+        {
+            if (!cached.IsDisposed && cached != modernSubPanel)
+                ApplyThemeToControlTree(cached, isDark);
+        }
     }
 
     static void ApplyThemeToControlTree(Control root, bool isDark)
@@ -1337,6 +1494,10 @@ sealed partial class BrowserWindow
                 else if (c is Label lbl)
                 {
                     lbl.ForeColor = lbl.Font.Bold ? textPrimary : textSec;
+                }
+                else if (c is Panel div && Equals(div.Tag, "divider"))
+                {
+                    div.BackColor = isDark ? Color.FromArgb(58, 63, 72) : Color.FromArgb(226, 232, 240);
                 }
 
                 if (c.HasChildren) Walk(c);

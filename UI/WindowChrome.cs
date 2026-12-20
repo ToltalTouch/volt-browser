@@ -98,8 +98,22 @@ sealed partial class BrowserWindow
     void InitializeWindowPlacement()
     {
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged+=DisplaysChanged;
-        FormClosed+=(_,_)=>Microsoft.Win32.SystemEvents.DisplaySettingsChanged-=DisplaysChanged;
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged+=SystemThemeChanged;
+        FormClosed+=(_,_)=>
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged-=DisplaysChanged;
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged-=SystemThemeChanged;
+        };
         Shown+=(_,_)=>RecoverWindowPlacement();ResizeEnd+=(_,_)=>RecoverWindowPlacement();
+    }
+    void SystemThemeChanged(object? sender,Microsoft.Win32.UserPreferenceChangedEventArgs e)
+    {
+        if(e.Category is Microsoft.Win32.UserPreferenceCategory.General or Microsoft.Win32.UserPreferenceCategory.Color
+            && !closing && IsHandleCreated)
+        {
+            try{BeginInvoke(new Action(()=>{if(!closing && !IsDisposed)SyncWithSystemTheme();}));}
+            catch(InvalidOperationException){}
+        }
     }
     void DisplaysChanged(object? sender,EventArgs e)
     {if(!closing && IsHandleCreated)try{BeginInvoke(new Action(RecoverWindowPlacement));}catch(InvalidOperationException){}}
@@ -138,6 +152,15 @@ sealed partial class BrowserWindow
                 }
             }
             m.Result=IntPtr.Zero;return;
+        }
+        if(m.Msg is 0x001A or 0x031A)
+        {
+            string? area=m.Msg==0x001A && m.LParam!=IntPtr.Zero?Marshal.PtrToStringAuto(m.LParam):null;
+            if((m.Msg==0x031A || area is null || string.Equals(area,"ImmersiveColorSet",StringComparison.OrdinalIgnoreCase)) && !closing && IsHandleCreated)
+            {
+                try{BeginInvoke(new Action(()=>{if(!closing && !IsDisposed)SyncWithSystemTheme();}));}
+                catch(InvalidOperationException){}
+            }
         }
         if(m.Msg==0x05 && m.WParam.ToInt32()==1)
         {
