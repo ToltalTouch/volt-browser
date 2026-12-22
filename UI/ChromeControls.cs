@@ -132,8 +132,10 @@ sealed class ChromeButton : Button
             default:
                 if (CustomIcon is not null)
                 {
+                    g.CompositingQuality = CompositingQuality.HighQuality;
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(CustomIcon, new RectangleF(-12, -12, 24, 24));
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.DrawImage(CustomIcon, new RectangleF(-9, -9, 18, 18));
                 }
                 break;
         }

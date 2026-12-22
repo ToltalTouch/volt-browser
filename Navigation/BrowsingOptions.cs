@@ -51,10 +51,29 @@ sealed partial class BrowserWindow
         if(!new[]{0,1,3,5,10,15,30,60}.Contains(browsing.SleepMinutes))browsing.SleepMinutes=5;
         browsing.PriorityTabs=Math.Clamp(browsing.PriorityTabs,0,100);
         browsing.History=(browsing.History ?? new()).Where(SafeSuggestion).Distinct(StringComparer.OrdinalIgnoreCase).Take(1000).ToList();
-        browsing.SiteZoomLevels ??= new(StringComparer.OrdinalIgnoreCase);
+        var normalizedZooms = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        if (browsing.SiteZoomLevels is not null)
+        {
+            foreach (var (rawHost, zoom) in browsing.SiteZoomLevels)
+            {
+                if (zoom < 0.25 || zoom > 5.0 || Math.Abs(zoom - 1.0) < 0.01) continue;
+                string host = NormalizeSiteHost(rawHost);
+                if (!string.IsNullOrEmpty(host)) normalizedZooms[host] = Math.Round(zoom, 2);
+            }
+        }
+        browsing.SiteZoomLevels = normalizedZooms;
         browsing.SavedSessionTabs ??= new();
         browsing.SidebarItems ??= new();
-        browsing.AdBlockWhitelist ??= new(StringComparer.OrdinalIgnoreCase);
+        var normalizedWhitelist = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (browsing.AdBlockWhitelist is not null)
+        {
+            foreach (var rawHost in browsing.AdBlockWhitelist)
+            {
+                string host = NormalizeSiteHost(rawHost);
+                if (!string.IsNullOrEmpty(host)) normalizedWhitelist.Add(host);
+            }
+        }
+        browsing.AdBlockWhitelist = normalizedWhitelist;
         browsing.DetailedHistory ??= new();
         if (browsing.HistoryAutoDelete is not ("never" or "week" or "month"))
             browsing.HistoryAutoDelete = "never";
@@ -120,10 +139,21 @@ sealed partial class BrowserWindow
         return GetSiteKey(url) is { } host && browsing.AdBlockWhitelist.Contains(host);
     }
 
+    static string NormalizeSiteHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return "";
+        string h = host.Trim().ToLowerInvariant();
+        if (h.StartsWith("www.", StringComparison.Ordinal) && h.Length > 4)
+            h = h[4..];
+        return h;
+    }
+
     static string? GetSiteKey(string? url)
     {
         if (string.IsNullOrWhiteSpace(url) || !ResourcePolicy.IsHttp(url)) return null;
-        return Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host.ToLowerInvariant() : null;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
+        string host = NormalizeSiteHost(uri.Host);
+        return string.IsNullOrEmpty(host) ? null : host;
     }
 
     double GetSavedZoom(string? url)
@@ -155,7 +185,7 @@ sealed partial class BrowserWindow
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(BrowsingFile)!);
-            string temp=BrowsingFile+".tmp";
+            string temp=BrowsingFile+"."+Guid.NewGuid().ToString("N")+".tmp";
             File.WriteAllText(temp,JsonSerializer.Serialize(browsing));File.Move(temp,BrowsingFile,true);
         }
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)

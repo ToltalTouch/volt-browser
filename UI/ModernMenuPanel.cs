@@ -538,10 +538,8 @@ sealed partial class BrowserWindow
         void AdjustZoom(double delta)
         {
             if (Current?.Ready != true || Current.View is not { } view) return;
-            double next = delta == 0 ? 1.0 : Math.Clamp(Math.Round(view.ZoomFactor + delta, 2), 0.25, 3.0);
-            view.ZoomFactor = next;
-            SaveSiteZoom(Current.Url, next);
-            UpdateZoomDisplay();
+            double next = delta == 0 ? 1.0 : view.ZoomFactor + delta;
+            SetUserZoom(Current, view, next);
         }
 
         btnZoomOut.Click += (_, _) => AdjustZoom(-0.1);
@@ -1303,6 +1301,7 @@ sealed partial class BrowserWindow
             var ready = items.Values.FirstOrDefault(t => t.Ready);
             if (ready is not null) SetWebTheme(ready.View!);
             else if (whatsAppView?.CoreWebView2 is not null) SetWebTheme(whatsAppView);
+            else if (customSidebarViews.Values.FirstOrDefault(v => v.CoreWebView2 is not null) is { } sv) SetWebTheme(sv);
         }));
     }
 

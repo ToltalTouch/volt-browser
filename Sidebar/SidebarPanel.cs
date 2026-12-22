@@ -7,15 +7,14 @@ sealed partial class BrowserWindow
     readonly Panel whatsAppPanel=new(){Dock=DockStyle.None,Width=720,Visible=false,Tag="chrome"};
     readonly Panel whatsAppBody=new(){Dock=DockStyle.Fill,Tag="surface"};
     readonly Panel whatsAppSplitter=new(){Dock=DockStyle.None,Width=5,Visible=false,Cursor=Cursors.SizeWE,Tag="chrome"};
-    readonly CheckBox whatsAppKeepActive=new(){Text="Manter ativo",Checked=true,Dock=DockStyle.Right,Width=125,AccessibleName="Manter WhatsApp ativo em segundo plano"};
     readonly Label whatsAppStatus=new(){Dock=DockStyle.Fill,Text="Abra um atalho da barra lateral.",TextAlign=ContentAlignment.MiddleCenter,Tag="surface"};
-    readonly FlowLayoutPanel sidebarItemsFlow=new(){Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new(2,4,2,4),Tag="chrome"};
+    readonly FlowLayoutPanel sidebarItemsFlow=new(){Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new(4,4,4,4),Tag="chrome"};
     readonly System.Windows.Forms.Timer sidebarAnimTimer=new(){Interval=15};
     int sidebarAnimTargetWidth;
     float sidebarAnimCurrentWidth;
     bool sidebarOpening;
     string? currentSidebarItemId;
-    BrowserView? customSidebarView;
+    readonly Dictionary<string,BrowserView> customSidebarViews=new(StringComparer.OrdinalIgnoreCase);
     Label? sidebarTitleLabel;
     Point? whatsAppDragStart;
     int whatsAppDragWidth;
@@ -24,14 +23,13 @@ sealed partial class BrowserWindow
     BrowserView? whatsAppView;
     bool whatsAppBusy;
     int whatsAppDownloads;
-    DateTime whatsAppHiddenSince;
     PictureBox? sidebarLogo;
 
     void InitializeSidebar(Panel content)
     {
         browserContent=content;
-        var sidebar=new Panel {Dock=DockStyle.Left,Width=48,Tag="chrome"};
-        sidebarLogo=new PictureBox {Dock=DockStyle.Top,Height=42,SizeMode=PictureBoxSizeMode.Zoom,Image=Icon?.ToBitmap(),Margin=new(4),Tag="chrome",AccessibleName="VOLT"};
+        var sidebar=new Panel {Dock=DockStyle.Left,Width=38,Tag="chrome"};
+        sidebarLogo=new PictureBox {Dock=DockStyle.Top,Height=30,SizeMode=PictureBoxSizeMode.Zoom,Image=Icon?.ToBitmap(),Padding=new(5,4,5,4),Margin=new(0,2,0,2),Tag="chrome",AccessibleName="VOLT"};
         sidebar.Controls.Add(sidebarItemsFlow);
         sidebar.Controls.Add(sidebarLogo);
 
@@ -43,12 +41,6 @@ sealed partial class BrowserWindow
             && !whatsAppSplitter.RectangleToScreen(whatsAppSplitter.ClientRectangle).Contains(point)
             && !sidebar.RectangleToScreen(sidebar.ClientRectangle).Contains(point),HideWhatsApp);
 
-        whatsAppKeepActive.CheckedChanged+=(_,_)=>
-        {
-            try{if(whatsAppKeepActive.Checked && whatsAppView?.CoreWebView2 is {} core && core.IsSuspended)core.Resume();}
-            catch(Exception ex) when(ex is InvalidOperationException or System.Runtime.InteropServices.COMException){}
-        };
-
         var header=new Panel {Dock=DockStyle.Top,Height=40,Padding=new(8,2,2,2),Tag="chrome"};
         sidebarTitleLabel=new Label {Text="WhatsApp",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Font=new("Segoe UI",9.5f,FontStyle.Bold),Tag="chrome"};
         var close=MakeButton("Fechar janela");close.Dock=DockStyle.Right;close.Width=34;close.AccessibleName="Ocultar painel da barra lateral";
@@ -58,17 +50,18 @@ sealed partial class BrowserWindow
         {
             if(currentSidebarItemId=="whatsapp")
             {
-                if(whatsAppView?.CoreWebView2 is {} core)core.Reload();else await EnsureWhatsApp();
+                if(whatsAppView?.CoreWebView2 is {} core){core.Resume();core.Reload();}else await EnsureWhatsApp();
             }
-            else
+            else if(currentSidebarItemId is {} sid)
             {
-                if(customSidebarView?.CoreWebView2 is {} core2)core2.Reload();
-                else if(browsing.SidebarItems.FirstOrDefault(x=>x.Id==currentSidebarItemId) is {} item)
-                    await EnsureCustomSidebarWeb(item.Url);
+                if(customSidebarViews.TryGetValue(sid,out var existing) && existing.CoreWebView2 is {} core2)
+                {core2.Resume();core2.Reload();}
+                else if(browsing.SidebarItems.FirstOrDefault(x=>x.Id==sid) is {} item)
+                    await EnsureCustomSidebarWeb(item.Id,item.Url);
             }
         };
         chromeTips.SetToolTip(reload,"Recarregar");
-        header.Controls.Add(sidebarTitleLabel);header.Controls.Add(whatsAppKeepActive);header.Controls.Add(reload);header.Controls.Add(close);
+        header.Controls.Add(sidebarTitleLabel);header.Controls.Add(reload);header.Controls.Add(close);
         whatsAppBody.Controls.Add(whatsAppStatus);whatsAppPanel.Controls.Add(whatsAppBody);whatsAppPanel.Controls.Add(header);
         content.Controls.Add(whatsAppSplitter);content.Controls.Add(whatsAppPanel);Controls.Add(sidebar);
 
@@ -139,31 +132,31 @@ sealed partial class BrowserWindow
 
             // WhatsApp button
             var waModel=new SidebarItemModel {Id="whatsapp",Title="WhatsApp",Url="https://web.whatsapp.com/"};
-            var waCachedIcon=LoadSidebarIcon("whatsapp");
+            var waCachedIcon=LoadSidebarIcon("whatsapp",out bool waNeedsUpgrade);
             var whatsapp=new ChromeButton
             {
-                Text="WA",CustomIcon=waCachedIcon,Width=40,Height=40,Margin=new(0,2,0,4),
+                Text="WA",CustomIcon=waCachedIcon,Width=30,Height=30,Margin=new(0,2,0,4),
                 BackColor=Color.FromArgb(239,244,248),ForeColor=darkMode?BrowserTheme.Text:Color.FromArgb(37,51,67),
-                Font=new("Segoe UI",9f,FontStyle.Bold),Tag="chrome",AccessibleName="Abrir ou ocultar WhatsApp"
+                Font=new("Segoe UI",8f,FontStyle.Bold),Tag="chrome",AccessibleName="Abrir ou ocultar WhatsApp"
             };
             whatsapp.Name="sidebar-item-whatsapp";
             whatsapp.Click+=async(_,_)=>await ToggleSidebarItem("whatsapp","WhatsApp","https://web.whatsapp.com/");
             whatsapp.Disposed+=(_,_)=>{whatsapp.CustomIcon?.Dispose();whatsapp.CustomIcon=null;};
             chromeTips.SetToolTip(whatsapp,"WhatsApp");
             sidebarItemsFlow.Controls.Add(whatsapp);
-            if(waCachedIcon is null) _=FetchAndApplySidebarIconAsync(waModel,whatsapp);
+            if(waCachedIcon is null || waNeedsUpgrade) _=FetchAndApplySidebarIconAsync(waModel,whatsapp);
 
             // Custom items
             foreach(var item in browsing.SidebarItems)
             {
                 var targetItem=item;
                 string label=targetItem.Title.Length>2?targetItem.Title[..2].ToUpperInvariant():targetItem.Title.ToUpperInvariant();
-                var cachedIcon=LoadSidebarIcon(targetItem.Id);
+                var cachedIcon=LoadSidebarIcon(targetItem.Id,out bool needsUpgrade);
                 var btn=new ChromeButton
                 {
-                    Text=label,CustomIcon=cachedIcon,Width=40,Height=40,Margin=new(0,2,0,4),
+                    Text=label,CustomIcon=cachedIcon,Width=30,Height=30,Margin=new(0,2,0,4),
                     BackColor=Color.FromArgb(239,244,248),ForeColor=darkMode?BrowserTheme.Text:Color.FromArgb(37,51,67),
-                    Font=new("Segoe UI",9f,FontStyle.Bold),Tag="chrome",AccessibleName=targetItem.Title
+                    Font=new("Segoe UI",8f,FontStyle.Bold),Tag="chrome",AccessibleName=targetItem.Title
                 };
                 btn.Name=$"sidebar-item-{targetItem.Id}";
                 btn.Click+=async(_,_)=>await ToggleSidebarItem(targetItem.Id,targetItem.Title,targetItem.Url);
@@ -175,6 +168,12 @@ sealed partial class BrowserWindow
                 {
                     browsing.SidebarItems.Remove(targetItem);
                     SaveBrowsingPreferences();
+                    if(customSidebarViews.Remove(targetItem.Id,out var removedView))
+                    {
+                        whatsAppBody.Controls.Remove(removedView);
+                        removedView.Dispose();
+                        if(currentSidebarItemId==targetItem.Id) HideWhatsApp();
+                    }
                     try{var iconPath=SidebarIconPath(targetItem.Id);if(File.Exists(iconPath))File.Delete(iconPath);}catch{}
                     RefreshSidebarItems();
                     status.Text=$"Atalho '{targetItem.Title}' removido da barra lateral.";
@@ -187,15 +186,15 @@ sealed partial class BrowserWindow
                     btn.CustomIcon=null;
                 };
                 sidebarItemsFlow.Controls.Add(btn);
-                if(cachedIcon is null) _=FetchAndApplySidebarIconAsync(targetItem,btn);
+                if(cachedIcon is null || needsUpgrade) _=FetchAndApplySidebarIconAsync(targetItem,btn);
             }
 
             // Add (+) button
             var addBtn=new ChromeButton
             {
-                Text="+",Width=40,Height=40,Margin=new(0,4,0,4),
+                Text="+",Width=30,Height=30,Margin=new(0,4,0,4),
                 BackColor=Color.FromArgb(239,244,248),ForeColor=darkMode?BrowserTheme.Text:Color.FromArgb(57,72,89),
-                Font=new("Segoe UI",12f,FontStyle.Bold),Tag="chrome",AccessibleName="Adicionar atalho à barra lateral"
+                Font=new("Segoe UI",11f,FontStyle.Bold),Tag="chrome",AccessibleName="Adicionar atalho à barra lateral"
             };
             addBtn.Click+=(_,_)=>ShowAddSidebarItemDialog();
             chromeTips.SetToolTip(addBtn,"Adicionar atalho à barra lateral");
@@ -308,14 +307,19 @@ sealed partial class BrowserWindow
         currentSidebarItemId=id;
         if(sidebarTitleLabel!=null) sidebarTitleLabel.Text=title;
 
+        foreach(var kv in customSidebarViews)
+        {
+            if(!kv.Key.Equals(id,StringComparison.OrdinalIgnoreCase))
+                kv.Value.Visible=false;
+        }
+
         if(id=="whatsapp")
         {
-            whatsAppKeepActive.Visible=true;
-            if(customSidebarView!=null) customSidebarView.Visible=false;
             if(whatsAppView?.CoreWebView2 is {} core)
             {
-                core.Resume();
+                if(core.IsSuspended) core.Resume();
                 whatsAppView.Visible=true;
+                whatsAppView.BringToFront();
                 whatsAppView.SetPageVisible(true,true);
             }
             else
@@ -325,55 +329,55 @@ sealed partial class BrowserWindow
         }
         else
         {
-            whatsAppKeepActive.Visible=false;
             if(whatsAppView!=null) whatsAppView.Visible=false;
-            await EnsureCustomSidebarWeb(url);
+            await EnsureCustomSidebarWeb(id,url);
         }
 
         AnimateOpenSidebar();
     }
 
-    async Task EnsureCustomSidebarWeb(string url)
+    async Task EnsureCustomSidebarWeb(string itemId, string url)
     {
         if(closing)return;
         whatsAppStatus.Text="Carregando...";
         whatsAppStatus.Visible=false;
 
-        if(customSidebarView is null)
+        if(!customSidebarViews.TryGetValue(itemId,out var view) || view.IsDisposed)
         {
-            var view=new BrowserView
+            view=new BrowserView
             {
                 Dock=DockStyle.Fill,Visible=true,
                 BackColor=darkMode?BrowserTheme.Background:Color.White,
                 DefaultBackgroundColor=darkMode?BrowserTheme.Background:Color.White
             };
-            customSidebarView=view;
+            customSidebarViews[itemId]=view;
             whatsAppBody.Controls.Add(view);
             view.BringToFront();
 
             string profile=AppPaths.ProfileDirectory;
             environmentTask??=CoreWebView2Environment.CreateAsync(null,profile);
             var env=await environmentTask;
-            if(closing || customSidebarView!=view)return;
+            if(closing || !customSidebarViews.TryGetValue(itemId,out var current) || current!=view)return;
             environment=env;
             await view.EnsureCoreWebView2Async(env);
-            if(closing || customSidebarView!=view)return;
+            if(closing || !customSidebarViews.TryGetValue(itemId,out current) || current!=view)return;
             SetWebTheme(view);
             var core=view.CoreWebView2;
             HardenWebViewSettings(core.Settings);
-            core.NavigationStarting+=(_,e)=>{if(!ResourcePolicy.IsHttp(e.Uri) && e.Uri!="about:blank")e.Cancel=true;};
-            core.NewWindowRequested+=(_,e)=>{e.Handled=true;if(e.IsUserInitiated && ResourcePolicy.IsHttp(e.Uri))_=AddTab(e.Uri);};
-            core.FaviconChanged+=(_,_)=>{if(currentSidebarItemId is {} sid && sid!="whatsapp")_=UpdateCustomSidebarFaviconAsync(sid,view);};
-            core.NavigationCompleted+=(_,e)=>{if(e.IsSuccess && currentSidebarItemId is {} sid && sid!="whatsapp")_=UpdateCustomSidebarFaviconAsync(sid,view);};
+            core.NavigationStarting+=(_,e)=>{if(!IsAllowedNavigationUri(e.Uri))e.Cancel=true;};
+            core.NewWindowRequested+=(_,e)=>HandleNewWindowRequested(e);
+            core.FaviconChanged+=(_,_)=>_=UpdateCustomSidebarFaviconAsync(itemId,view);
+            core.NavigationCompleted+=(_,e)=>{if(e.IsSuccess) _=UpdateCustomSidebarFaviconAsync(itemId,view);};
+            core.Navigate(url);
+        }
+        else if(view.CoreWebView2 is {} existingCore && existingCore.IsSuspended)
+        {
+            existingCore.Resume();
         }
 
-        customSidebarView.Visible=true;
-        customSidebarView.BringToFront();
-        customSidebarView.SetPageVisible(true,true);
-        if(customSidebarView.CoreWebView2 is {} core2)
-        {
-            core2.Navigate(url);
-        }
+        view.Visible=true;
+        view.BringToFront();
+        view.SetPageVisible(true,true);
     }
 
     void AnimateOpenSidebar()
@@ -402,7 +406,6 @@ sealed partial class BrowserWindow
         sidebarAnimCurrentWidth=whatsAppPanel.Width;
         sidebarAnimTimer.Start();
         outsideWhatsApp?.Stop();
-        whatsAppHiddenSince=DateTime.UtcNow;
     }
 
     void LayoutWhatsAppOverlay()
@@ -443,12 +446,12 @@ sealed partial class BrowserWindow
             if(closing || whatsAppView!=view)return;
             SetWebTheme(view);view.SetPageVisible(whatsAppPanel.Visible,true);
             var core=view.CoreWebView2;HardenWebViewSettings(core.Settings);
-            core.NewWindowRequested+=(_,e)=>{e.Handled=true;if(e.IsUserInitiated && ResourcePolicy.IsHttp(e.Uri))_ = AddTab(e.Uri);};
+            core.NewWindowRequested+=(_,e)=>HandleNewWindowRequested(e);
             core.FaviconChanged+=(_,_)=>_=UpdateCustomSidebarFaviconAsync("whatsapp",view);
             core.NavigationStarting+=(_,e)=>
             {
-                if(!ResourcePolicy.IsHttp(e.Uri) && e.Uri!="about:blank"){e.Cancel=true;return;}
-                if(e.IsUserInitiated && Uri.TryCreate(e.Uri,UriKind.Absolute,out var uri) && uri.Host!="web.whatsapp.com")
+                if(!IsAllowedNavigationUri(e.Uri)){e.Cancel=true;return;}
+                if(e.IsUserInitiated && Uri.TryCreate(e.Uri,UriKind.Absolute,out var uri) && ResourcePolicy.IsHttp(e.Uri) && uri.Host!="web.whatsapp.com")
                 {e.Cancel=true;_ = AddTab(e.Uri);}
             };
             core.DownloadStarting+=(_,e)=>
@@ -470,39 +473,18 @@ sealed partial class BrowserWindow
         finally{whatsAppBusy=false;}
     }
 
-    bool CanReleaseWhatsApp()
-    {
-        if(whatsAppPanel.Visible || whatsAppKeepActive.Checked || whatsAppBusy || whatsAppDownloads>0 || whatsAppView?.CoreWebView2 is not {} core)return false;
-        try{return !core.IsDocumentPlayingAudio;}catch(Exception ex) when(ex is InvalidOperationException or System.Runtime.InteropServices.COMException){return false;}
-    }
+    // Páginas abertas na barra lateral nunca entram em modo suspenso nem são descartadas por memória.
+    bool ReleaseHiddenWhatsApp() => false;
 
-    bool ReleaseHiddenWhatsApp()
-    {
-        if(!CanReleaseWhatsApp())return false;
-        DisposeWhatsApp();return true;
-    }
-
-    async Task SweepWhatsApp()
-    {
-        if(closing || !economy || !ResourcePolicy.SleepDue(sleepMinutes,DateTime.UtcNow-whatsAppHiddenSince) || !CanReleaseWhatsApp())return;
-        var view=whatsAppView!;
-        whatsAppBusy=true;
-        try
-        {
-            var core=view.CoreWebView2;if(core.IsSuspended)return;
-            view.SetPageVisible(false,true);await core.TrySuspendAsync();
-            if(whatsAppView==view && (whatsAppPanel.Visible || whatsAppKeepActive.Checked))core.Resume();
-        }
-        catch(Exception ex) when(ex is InvalidOperationException or System.Runtime.InteropServices.COMException){}
-        finally{whatsAppBusy=false;}
-    }
+    Task SweepWhatsApp() => Task.CompletedTask;
 
     void DisposeWhatsApp()
     {
         var view=whatsAppView;whatsAppView=null;whatsAppDownloads=0;
         if(view is not null){whatsAppBody.Controls.Remove(view);view.Dispose();}
-        var cView=customSidebarView;customSidebarView=null;
-        if(cView is not null){whatsAppBody.Controls.Remove(cView);cView.Dispose();}
+        foreach(var cView in customSidebarViews.Values.ToArray())
+        {whatsAppBody.Controls.Remove(cView);cView.Dispose();}
+        customSidebarViews.Clear();
         sidebarAnimTimer.Stop();sidebarAnimTimer.Dispose();
         whatsAppStatus.Visible=true;
     }
@@ -510,8 +492,9 @@ sealed partial class BrowserWindow
     static string SidebarIconPath(string id)
         => Path.Combine(AppPaths.RootDataDirectory,"sidebar-icons",$"{id}.png");
 
-    static Bitmap? LoadSidebarIcon(string id)
+    static Bitmap? LoadSidebarIcon(string id, out bool needsUpgrade)
     {
+        needsUpgrade=false;
         try
         {
             string path=SidebarIconPath(id);
@@ -520,6 +503,7 @@ sealed partial class BrowserWindow
             if(data.Length==0) return null;
             using var ms=new MemoryStream(data);
             using var img=Image.FromStream(ms);
+            if(img.Width<48 || img.Height<48) needsUpgrade=true;
             return ResizeIconBitmap(img);
         }
         catch{ return null; }
@@ -527,11 +511,16 @@ sealed partial class BrowserWindow
 
     static Bitmap ResizeIconBitmap(Image source)
     {
-        var bmp=new Bitmap(32,32);
+        const int target=64;
+        var bmp=new Bitmap(target,target);
         using var g=Graphics.FromImage(bmp);
+        g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+        g.CompositingQuality=System.Drawing.Drawing2D.CompositingQuality.HighQuality;
         g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
         g.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-        g.DrawImage(source,0,0,32,32);
+        float scale=Math.Min((float)target/Math.Max(1,source.Width),(float)target/Math.Max(1,source.Height));
+        float w=source.Width*scale, h=source.Height*scale;
+        g.DrawImage(source,(target-w)/2f,(target-h)/2f,w,h);
         return bmp;
     }
 
@@ -561,7 +550,7 @@ sealed partial class BrowserWindow
         if(!Uri.TryCreate(item.Url,UriKind.Absolute,out var uri)) return;
         string[] candidates=
         [
-            $"https://www.google.com/s2/favicons?domain={Uri.EscapeDataString(uri.Host)}&sz=64",
+            $"https://www.google.com/s2/favicons?domain={Uri.EscapeDataString(uri.Host)}&sz=128",
             $"{uri.Scheme}://{uri.Authority}/favicon.ico"
         ];
         using var client=new HttpClient { Timeout=TimeSpan.FromSeconds(8) };
@@ -590,7 +579,8 @@ sealed partial class BrowserWindow
     {
         try
         {
-            if(closing || (customSidebarView!=view && whatsAppView!=view) || view.CoreWebView2 is not {} core) return;
+            bool isTarget = itemId=="whatsapp" ? whatsAppView==view : (customSidebarViews.TryGetValue(itemId,out var v) && v==view);
+            if(closing || !isTarget || view.CoreWebView2 is not {} core) return;
             using var stream=await core.GetFaviconAsync(CoreWebView2FaviconImageFormat.Png);
             if(stream is null) return;
             using var ms=new MemoryStream();
@@ -598,6 +588,8 @@ sealed partial class BrowserWindow
             if(ms.Length==0 || closing) return;
             ms.Position=0;
             using var img=Image.FromStream(ms);
+            // Evita substituir um ícone de alta resolução já salvo por um favicon pequeno/desfocado de 16x16.
+            if(File.Exists(SidebarIconPath(itemId)) && (img.Width<32 || img.Height<32)) return;
             var bmp=ResizeIconBitmap(img);
             SaveSidebarIconBitmap(itemId,bmp);
             ApplySidebarButtonIcon(itemId,bmp);
