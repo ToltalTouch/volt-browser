@@ -30,13 +30,42 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
         }
     }
 
+    sealed class SuggestionListBox : ListBox
+    {
+        public event Action<int>? ItemClicked;
+
+        public SuggestionListBox()
+        {
+            SetStyle(ControlStyles.Selectable, false);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x21) { m.Result = (IntPtr)3; return; } // MA_NOACTIVATE
+            if (m.Msg == 0x0201) // WM_LBUTTONDOWN: seleciona sem roubar foco do TextBox/Form
+            {
+                long lp = m.LParam.ToInt64();
+                int x = (short)(lp & 0xFFFF);
+                int y = (short)((lp >> 16) & 0xFFFF);
+                int index = IndexFromPoint(x, y);
+                if (index >= 0 && index < Items.Count)
+                {
+                    SelectedIndex = index;
+                    ItemClicked?.Invoke(index);
+                }
+                return;
+            }
+            base.WndProc(ref m);
+        }
+    }
+
     static readonly HttpClient SuggestClient = new() { Timeout = TimeSpan.FromSeconds(2) };
 
     readonly Form owner;
     readonly TextBox text;
     readonly Action<string> navigate;
     readonly SuggestionWindow popup=new();
-    readonly ListBox list=new() { Dock=DockStyle.Fill,BorderStyle=BorderStyle.None,DrawMode=DrawMode.OwnerDrawFixed,IntegralHeight=false,TabStop=false,AccessibleName="Sugestões de endereços" };
+    readonly SuggestionListBox list=new() { Dock=DockStyle.Fill,BorderStyle=BorderStyle.None,DrawMode=DrawMode.OwnerDrawFixed,IntegralHeight=false,TabStop=false,AccessibleName="Sugestões de endereços" };
     readonly System.Windows.Forms.Timer suggestTimer=new() { Interval=140 };
     readonly Dictionary<string,string[]> suggestCache=new(StringComparer.OrdinalIgnoreCase);
 
@@ -50,7 +79,7 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
     {
         this.owner=owner;this.text=text;this.navigate=navigate;
         popup.Controls.Add(list);list.Font=text.Font;list.ItemHeight=(int)Math.Ceiling(36*text.DeviceDpi/96f);
-        list.DrawItem+=DrawItem;list.MouseMove+=Hover;list.MouseClick+=Choose;
+        list.DrawItem+=DrawItem;list.MouseMove+=Hover;list.ItemClicked+=ChooseIndex;
         text.TextChanged+=Changed;text.KeyDown+=TextKeyDown;text.LostFocus+=LostFocus;
         text.MouseDown+=TextMouseDown;text.MouseUp+=TextMouseUp;
         owner.Deactivate+=OwnerChanged;owner.LocationChanged+=OwnerChanged;owner.SizeChanged+=OwnerChanged;
@@ -365,9 +394,13 @@ sealed class AddressSuggestions : IDisposable, IMessageFilter
         if(i>=0 && i<list.Items.Count) list.SelectedIndex=i;
     }
 
-    void Choose(object? sender,MouseEventArgs e)
+    void ChooseIndex(int index)
     {
-        if(e.Button==MouseButtons.Left && list.IndexFromPoint(e.Location)>=0) Accept();
+        if (index >= 0 && index < list.Items.Count)
+        {
+            list.SelectedIndex = index;
+            Accept();
+        }
     }
 
     void Accept()
