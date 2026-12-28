@@ -8,8 +8,10 @@ sealed partial class BrowserWindow
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
     BrowserTabsHeader? browserTabHeader;
-    readonly FlowLayoutPanel bookmarkBar = new() { Dock=DockStyle.Top, Height=28, Padding=new(10,0,10,0), WrapContents=false, AutoScroll=true, Tag="chrome" };
+    readonly FlowLayoutPanel bookmarkBar = new() { Dock=DockStyle.Top, Height=30, Padding=new(8,3,8,3), WrapContents=false, AutoScroll=false, Tag="chrome" };
     readonly List<SavedLink> bookmarks = new();
+    readonly List<SavedLink> overflowBookmarks = new();
+    ChromeButton? bookmarkOverflowBtn;
     record SavedLink(string Title, string Url);
     string BookmarkFile => AppPaths.BookmarkFile;
     void InitializeBookmarks()
@@ -22,6 +24,7 @@ sealed partial class BrowserWindow
         barContext.Items.Add(new ToolStripSeparator());
         barContext.Items.Add("Ocultar barra de favoritos (Ctrl+Shift+B)", null, (_, _) => ToggleBookmarksBar(false));
         bookmarkBar.ContextMenuStrip = barContext;
+        bookmarkBar.SizeChanged += (_, _) => LayoutBookmarksOverflow();
         RenderBookmarks();
     }
     void ToggleBookmarksBar(bool? visible = null)
@@ -35,28 +38,115 @@ sealed partial class BrowserWindow
     }
     void RenderBookmarks()
     {
-        foreach(Control c in bookmarkBar.Controls.Cast<Control>().ToArray()) c.Dispose();
-        foreach(var item in bookmarks)
+        bookmarkBar.SuspendLayout();
+        try
         {
-            if(!ResourcePolicy.IsHttp(item.Url)) continue;
-            var b = new ChromeButton {Text=item.Title,Kind="",Height=24,Width=Math.Clamp(TextRenderer.MeasureText(item.Title,Font).Width+18,60,170),Font=new("Segoe UI",8.5f),Margin=new(0,0,6,0),Tag="chrome",AccessibleName=item.Title};
-            b.Click+=(_,_)=>{ if(Current is { } tab) _=NavigateTab(tab,item.Url); };
-            var context=new ContextMenuStrip();
-            context.Items.Add("Remover favorito",null,(_,_)=>{bookmarks.Remove(item);SaveBookmarks();RenderBookmarks();});
-            context.Items.Add("Ocultar barra de favoritos",null,(_,_)=>ToggleBookmarksBar(false));
-            b.ContextMenuStrip=context;b.Disposed+=(_,_)=>context.Dispose();
-            bookmarkBar.Controls.Add(b);BrowserTheme.Apply(b,darkMode);
+            foreach(Control c in bookmarkBar.Controls.Cast<Control>().ToArray()) c.Dispose();
+            bookmarkOverflowBtn = null;
+
+            foreach(var item in bookmarks)
+            {
+                if(!ResourcePolicy.IsHttp(item.Url)) continue;
+                var b = new ChromeButton {Text=item.Title,Kind="",Height=24,Width=Math.Clamp(TextRenderer.MeasureText(item.Title,Font).Width+18,60,170),Font=new("Segoe UI",8.5f),Margin=new(0,0,4,0),Tag=item,AccessibleName=item.Title};
+                b.Click+=(_,_)=>{ if(Current is { } tab) _=NavigateTab(tab,item.Url); };
+                var context=new ContextMenuStrip();
+                context.Items.Add("Remover favorito",null,(_,_)=>{bookmarks.Remove(item);SaveBookmarks();RenderBookmarks();});
+                context.Items.Add("Ocultar barra de favoritos",null,(_,_)=>ToggleBookmarksBar(false));
+                b.ContextMenuStrip=context;b.Disposed+=(_,_)=>context.Dispose();
+                bookmarkBar.Controls.Add(b);BrowserTheme.Apply(b,darkMode);
+            }
+
+            if(bookmarks.Count==0)
+            {
+                var emptyLabel = new Label {Text="Seus favoritos ficam aqui. Use o coração para salvar uma página ou ",AutoSize=true,Font=new("Segoe UI",8.5f),ForeColor=Color.FromArgb(112,127,145),Margin=new(3,4,0,0)};
+                var importLink = new LinkLabel {Text="importar de outro navegador.",AutoSize=true,Font=new("Segoe UI",8.5f),LinkColor=Color.FromArgb(14,165,233),Margin=new(0,4,0,0),Cursor=Cursors.Hand};
+                importLink.LinkClicked += (_, _) => ShowBrowserImportDialog();
+                bookmarkBar.Controls.Add(emptyLabel);
+                bookmarkBar.Controls.Add(importLink);
+            }
+            else
+            {
+                var overflow = new ChromeButton
+                {
+                    Text = "»",
+                    Kind = "",
+                    Height = 24,
+                    Width = 26,
+                    Font = new("Segoe UI", 9.5f, FontStyle.Bold),
+                    Margin = new(0, 0, 0, 0),
+                    Tag = "chrome",
+                    Visible = false,
+                    AccessibleName = "Mais favoritos"
+                };
+                overflow.Click += (_, _) => ShowOverflowBookmarksMenu(overflow);
+                chromeTips.SetToolTip(overflow, "Mais favoritos");
+                bookmarkOverflowBtn = overflow;
+                bookmarkBar.Controls.Add(overflow);
+            }
         }
-        if(bookmarks.Count==0)
+        finally
         {
-            var emptyLabel = new Label {Text="Seus favoritos ficam aqui. Use o coração para salvar uma página ou ",AutoSize=true,Font=new("Segoe UI",8.5f),ForeColor=Color.FromArgb(112,127,145),Margin=new(3,5,0,0)};
-            var importLink = new LinkLabel {Text="importar de outro navegador.",AutoSize=true,Font=new("Segoe UI",8.5f),LinkColor=Color.FromArgb(14,165,233),Margin=new(0,5,0,0),Cursor=Cursors.Hand};
-            importLink.LinkClicked += (_, _) => ShowBrowserImportDialog();
-            bookmarkBar.Controls.Add(emptyLabel);
-            bookmarkBar.Controls.Add(importLink);
+            bookmarkBar.ResumeLayout(false);
+            BrowserTheme.Apply(bookmarkBar,darkMode);
+            LayoutBookmarksOverflow();
+            RefreshAddressSuggestions();
         }
-        BrowserTheme.Apply(bookmarkBar,darkMode);
-        RefreshAddressSuggestions();
+    }
+
+    void LayoutBookmarksOverflow()
+    {
+        if (bookmarkOverflowBtn is null || bookmarkBar.IsDisposed) return;
+        int available = Math.Max(0, bookmarkBar.ClientSize.Width - bookmarkBar.Padding.Horizontal - 32);
+        int used = 0;
+        bool overflowed = false;
+        overflowBookmarks.Clear();
+
+        bookmarkBar.SuspendLayout();
+        try
+        {
+            foreach (Control c in bookmarkBar.Controls)
+            {
+                if (c == bookmarkOverflowBtn || c.Tag is not SavedLink item) continue;
+                int itemWidth = c.Width + c.Margin.Horizontal;
+                if (!overflowed && used + itemWidth <= available)
+                {
+                    c.Visible = true;
+                    used += itemWidth;
+                }
+                else
+                {
+                    overflowed = true;
+                    c.Visible = false;
+                    overflowBookmarks.Add(item);
+                }
+            }
+            bookmarkOverflowBtn.Visible = overflowBookmarks.Count > 0;
+        }
+        finally
+        {
+            bookmarkBar.ResumeLayout(true);
+        }
+    }
+
+    void ShowOverflowBookmarksMenu(Control anchor)
+    {
+        if (overflowBookmarks.Count == 0) return;
+        var menu = new ContextMenuStrip();
+        if (darkMode)
+        {
+            menu.Renderer = new ToolStripProfessionalRenderer(new DarkMenuColors());
+            menu.BackColor = BrowserTheme.Surface;
+            menu.ForeColor = BrowserTheme.Text;
+        }
+        foreach (var item in overflowBookmarks)
+        {
+            var target = item;
+            var mi = new ToolStripMenuItem(target.Title.Length > 48 ? target.Title[..48] + "…" : target.Title);
+            mi.Click += (_, _) => { if (Current is { } tab) _ = NavigateTab(tab, target.Url); };
+            menu.Items.Add(mi);
+        }
+        menu.Closed += (_, _) => menu.Dispose();
+        menu.Show(anchor, new Point(0, anchor.Height));
     }
     void SaveBookmarks()
     {

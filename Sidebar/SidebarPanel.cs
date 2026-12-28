@@ -8,7 +8,7 @@ sealed partial class BrowserWindow
     readonly Panel whatsAppBody=new(){Dock=DockStyle.Fill,Tag="surface"};
     readonly Panel whatsAppSplitter=new(){Dock=DockStyle.None,Width=5,Visible=false,Cursor=Cursors.SizeWE,Tag="chrome"};
     readonly Label whatsAppStatus=new(){Dock=DockStyle.Fill,Text="Abra um atalho da barra lateral.",TextAlign=ContentAlignment.MiddleCenter,Tag="surface"};
-    readonly FlowLayoutPanel sidebarItemsFlow=new(){Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new(4,4,4,4),Tag="chrome"};
+    readonly FlowLayoutPanel sidebarItemsFlow=new(){Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=false,Padding=new(5,4,5,4),Tag="chrome"};
     readonly System.Windows.Forms.Timer sidebarAnimTimer=new(){Interval=15};
     int sidebarAnimTargetWidth;
     float sidebarAnimCurrentWidth;
@@ -28,8 +28,8 @@ sealed partial class BrowserWindow
     void InitializeSidebar(Panel content)
     {
         browserContent=content;
-        var sidebar=new Panel {Dock=DockStyle.Left,Width=38,Tag="chrome"};
-        sidebarLogo=new PictureBox {Dock=DockStyle.Top,Height=30,SizeMode=PictureBoxSizeMode.Zoom,Image=Icon?.ToBitmap(),Padding=new(5,4,5,4),Margin=new(0,2,0,2),Tag="chrome",AccessibleName="VOLT"};
+        var sidebar=new Panel {Dock=DockStyle.Left,Width=44,Tag="chrome"};
+        sidebarLogo=new PictureBox {Dock=DockStyle.Top,Height=36,SizeMode=PictureBoxSizeMode.Zoom,Image=Icon?.ToBitmap(),Padding=new(6,5,6,5),Margin=new(0,2,0,2),Tag="chrome",AccessibleName="VOLT"};
         sidebar.Controls.Add(sidebarItemsFlow);
         sidebar.Controls.Add(sidebarLogo);
 
@@ -135,7 +135,7 @@ sealed partial class BrowserWindow
             var waCachedIcon=LoadSidebarIcon("whatsapp",out bool waNeedsUpgrade);
             var whatsapp=new ChromeButton
             {
-                Text="WA",CustomIcon=waCachedIcon,Width=30,Height=30,Margin=new(0,2,0,4),
+                Text="WA",CustomIcon=waCachedIcon,Width=34,Height=34,Margin=new(0,2,0,4),
                 BackColor=Color.FromArgb(239,244,248),ForeColor=darkMode?BrowserTheme.Text:Color.FromArgb(37,51,67),
                 Font=new("Segoe UI",8f,FontStyle.Bold),Tag="chrome",AccessibleName="Abrir ou ocultar WhatsApp"
             };
@@ -154,7 +154,7 @@ sealed partial class BrowserWindow
                 var cachedIcon=LoadSidebarIcon(targetItem.Id,out bool needsUpgrade);
                 var btn=new ChromeButton
                 {
-                    Text=label,CustomIcon=cachedIcon,Width=30,Height=30,Margin=new(0,2,0,4),
+                    Text=label,CustomIcon=cachedIcon,Width=34,Height=34,Margin=new(0,2,0,4),
                     BackColor=Color.FromArgb(239,244,248),ForeColor=darkMode?BrowserTheme.Text:Color.FromArgb(37,51,67),
                     Font=new("Segoe UI",8f,FontStyle.Bold),Tag="chrome",AccessibleName=targetItem.Title
                 };
@@ -192,7 +192,7 @@ sealed partial class BrowserWindow
             // Add (+) button
             var addBtn=new ChromeButton
             {
-                Text="+",Width=30,Height=30,Margin=new(0,4,0,4),
+                Text="+",Width=34,Height=34,Margin=new(0,4,0,4),
                 BackColor=Color.FromArgb(239,244,248),ForeColor=darkMode?BrowserTheme.Text:Color.FromArgb(57,72,89),
                 Font=new("Segoe UI",11f,FontStyle.Bold),Tag="chrome",AccessibleName="Adicionar atalho à barra lateral"
             };
