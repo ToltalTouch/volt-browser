@@ -296,7 +296,7 @@ Check(UpdateManager.TryParseSha256("sha256:" + validSha.ToUpperInvariant(), out 
 Check(UpdateManager.TryParseSha256(validSha, out parsedSha) && parsedSha == validSha, "Analisa SHA-256 puro de 64 hex");
 Check(!UpdateManager.TryParseSha256("sha256:1234", out _), "Rejeita SHA-256 curto");
 Check(!UpdateManager.TryParseSha256(new string('g', 64), out _), "Rejeita caracteres não hexadecimais no SHA-256");
-string sampleChecksums = $"{validSha}  VOLT-Portable-v0.7.0.zip\n{new string('b', 64)} *VOLT.exe\n";
+string sampleChecksums = $"{validSha}  VOLT-0.7.0-Setup.exe\n{new string('b', 64)} *VOLT.exe\n";
 Check(UpdateManager.ExtractSha256FromChecksums(sampleChecksums, "VOLT.exe") == new string('b', 64), "Extrai SHA-256 correspondente ao asset do arquivo SHA256SUMS");
 Check(UpdateManager.ExtractSha256FromChecksums(sampleChecksums, "outro.exe") is null, "Retorna null quando asset não está no SHA256SUMS");
 

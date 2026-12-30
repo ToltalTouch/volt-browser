@@ -9,15 +9,7 @@ static class AppPaths
         get
         {
             if (rootData != null) return rootData;
-            string baseDir = AppContext.BaseDirectory;
-            bool isPortable = File.Exists(Path.Combine(baseDir, "portable.txt"))
-                           || File.Exists(Path.Combine(baseDir, ".portable"))
-                           || Directory.Exists(Path.Combine(baseDir, "Data"));
-
-            rootData = isPortable
-                ? Path.Combine(baseDir, "Data")
-                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VOLT");
-
+            rootData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VOLT");
             return rootData;
         }
     }

@@ -55,7 +55,7 @@ volt-browser/
 ├── UI/                     # Menus modernos, temas, controles de janela e Win32 Chrome
 ├── tests/                  # Suíte de testes automatizados de política e geometria
 ├── linux/                  # Implementação Linux (Python, PySide6 / QtWebEngine)
-├── Criar-Portable.ps1      # Gerador de distribuição portátil para Windows
+├── Installer/              # Script Inno Setup (.iss) e build do instalador Windows
 ├── VOLT.csproj             # Projeto principal C# / .NET 10 (Windows)
 └── README.md
 ```
@@ -80,16 +80,8 @@ dotnet run --project VOLT.csproj
 dotnet run --project tests/PolicyChecks.csproj -c Release
 ```
 
-#### Gerar Versão Portátil (Standalone)
-Gera uma pasta autocontida pronta para uso em `dist/VOLT-Portable/`:
-```powershell
-.\Criar-Portable.ps1
-# ou execute:
-.\GERAR-PORTABLE.cmd
-```
-
-#### Gerar Instalador (.exe via NSIS)
-Requer [NSIS 3.11+](https://nsis.sourceforge.io/):
+#### Gerar Instalador (.exe via Inno Setup 6)
+Requer [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 ```powershell
 powershell -ExecutionPolicy Bypass -File Installer/build.ps1
 ```
